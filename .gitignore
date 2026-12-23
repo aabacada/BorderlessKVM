@@ -1,0 +1,24 @@
+# Build directories
+build/
+build-*/
+dist/
+out/
+*.exe
+*.dll
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+CMakeUserPresets.json
+Thumbs.db
+.DS_Store
+*.swp
+*~

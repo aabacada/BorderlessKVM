@@ -1,0 +1,62 @@
+#include "core/layout.h"
+#include "test_harness.h"
+
+#include <cmath>
+
+using namespace bkvm;
+
+bool TestLayout() {
+    // 1. 1x4 Row layout with offline skipping
+    LayoutManager lm;
+    lm.SetMode(LayoutMode::Row1x4);
+    lm.SetOrder({1, 2, 3, 4});
+
+    std::vector<MachineInfo> online = {
+        {1, "A", "10.0.0.1", 24801, true, true, {}},
+        {3, "C", "10.0.0.3", 24801, true, true, {}},
+        {4, "D", "10.0.0.4", 24801, true, true, {}},
+    };
+    auto r1 = lm.FindNeighbor(1, Edge::Right, online);
+    CHECK(r1.has_value() && *r1 == 3);
+    auto l3 = lm.FindNeighbor(3, Edge::Left, online);
+    CHECK(l3.has_value() && *l3 == 1);
+    CHECK(!lm.FindNeighbor(1, Edge::Left, online).has_value());
+    CHECK(!lm.FindNeighbor(1, Edge::Top, online).has_value());
+
+    // 2. 2x2 Grid layout
+    lm.SetMode(LayoutMode::Grid2x2);
+    online.push_back({2, "B", "10.0.0.2", 24801, true, true, {}});
+    CHECK(*lm.FindNeighbor(1, Edge::Right, online) == 2);
+    CHECK(*lm.FindNeighbor(1, Edge::Bottom, online) == 3);
+    CHECK(*lm.FindNeighbor(4, Edge::Top, online) == 2);
+    CHECK(*lm.FindNeighbor(4, Edge::Left, online) == 3);
+
+    // 3. Reorder slots
+    lm.ReorderSlot(0, 1);
+    CHECK_EQ(lm.Order()[0], 2u);
+    CHECK_EQ(lm.Order()[1], 1u);
+
+    // 4. Corner dead-zone rejection
+    ScreenRect scr{0, 0, 1920, 1080};
+    auto c1 = CheckEdgeCrossing(scr, 1919, 10, 5, 0, true, 48);
+    CHECK_EQ(static_cast<int>(c1.edge), static_cast<int>(Edge::None)); // Top-right close button corner blocked
+    auto c2 = CheckEdgeCrossing(scr, 0, 1070, -5, 0, true, 48);
+    CHECK_EQ(static_cast<int>(c2.edge), static_cast<int>(Edge::None)); // Bottom-left start button corner blocked
+
+    // Same corner allowed when avoid_corners=false
+    auto c3 = CheckEdgeCrossing(scr, 1919, 10, 5, 0, false, 48);
+    CHECK_EQ(static_cast<int>(c3.edge), static_cast<int>(Edge::Right));
+
+    // Mid-right edge crossing succeeds with proper normalized Y
+    auto c4 = CheckEdgeCrossing(scr, 1919, 540, 4, 0, true, 48);
+    CHECK_EQ(static_cast<int>(c4.edge), static_cast<int>(Edge::Right));
+    CHECK(std::fabs(c4.norm_pos - 0.5) < 0.01);
+
+    // 5. Negative multi-monitor virtual screen mapping
+    ScreenRect multi{-1920, -200, 3840, 1440};
+    Point2D entry = MapEntryPosition(multi, Edge::Left, 0.5);
+    CHECK_EQ(entry.x, -1918);
+    CHECK(entry.y >= 515 && entry.y <= 525);
+
+    return true;
+}

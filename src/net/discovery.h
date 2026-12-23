@@ -1,0 +1,74 @@
+#pragma once
+
+#include "core/crypto.h"
+#include "core/types.h"
+#include "net/socket_util.h"
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace bkvm {
+namespace net {
+
+struct DiscoveredPeer {
+    uint64_t machine_id = 0;
+    std::string name;
+    std::string ip;
+    uint16_t tcp_port = kDefaultTcpPort;
+    ScreenRect virtual_screen;
+    bool auth_ok = false;
+    std::chrono::steady_clock::time_point last_seen;
+};
+
+class DiscoveryService {
+public:
+    using PeerDiscoveredFn = std::function<void(const DiscoveredPeer& peer)>;
+
+    DiscoveryService() = default;
+    ~DiscoveryService();
+
+    bool Start(
+        uint64_t local_id,
+        const std::string& local_name,
+        uint16_t udp_port,
+        uint16_t tcp_port,
+        const ScreenRect& local_screen,
+        const crypto::Key32& master_key,
+        PeerDiscoveredFn on_peer);
+
+    void Stop();
+    void UpdateLocalScreen(const ScreenRect& screen);
+    void UpdateMasterKey(const crypto::Key32& master_key);
+    void SendBroadcastNow();
+
+    std::vector<DiscoveredPeer> GetDiscoveredPeers() const;
+
+private:
+    void RunLoop();
+    void SendBeacon();
+
+    std::atomic<bool> running_{false};
+    std::atomic<bool> trigger_send_{false};
+    std::thread thread_;
+    SocketHandle sock_ = kInvalidSocket;
+
+    uint64_t local_id_ = 0;
+    std::string local_name_;
+    uint16_t udp_port_ = kDefaultUdpPort;
+    uint16_t tcp_port_ = kDefaultTcpPort;
+
+    mutable std::mutex state_mutex_;
+    ScreenRect local_screen_;
+    crypto::Key32 master_key_{};
+    std::unordered_map<uint64_t, DiscoveredPeer> peers_;
+    PeerDiscoveredFn on_peer_;
+};
+
+} // namespace net
+} // namespace bkvm

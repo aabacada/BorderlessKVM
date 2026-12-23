@@ -1,0 +1,48 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++-mingw-w64-x86-64 g++-mingw-w64-i686 nsis
+
+      - name: Run portable unit and loopback tests
+        run: bash scripts/build_tests.sh
+
+      - name: Build Windows x64/x86 executables and NSIS installer
+        run: bash scripts/build_windows.sh
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BorderlessKVM-Windows
+          path: |
+            dist/BorderlessKVM-Setup-1.0.0.exe
+            dist/BorderlessKVM-x64.exe
+            dist/BorderlessKVM-x86.exe
+
+      - name: Create GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/BorderlessKVM-Setup-1.0.0.exe
+            dist/BorderlessKVM-x64.exe
+            dist/BorderlessKVM-x86.exe
