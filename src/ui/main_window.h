@@ -135,6 +135,7 @@ private:
     double last_exit_norm_ = 0.5;
     std::atomic<bool> shutting_down_{false};
     std::atomic<uint64_t> next_transfer_id_{1};
+    std::atomic<int64_t> last_edge_drag_ms_{0};
 
     // Pending clipboard items delivered from network threads to UI thread
     struct PendingClip {

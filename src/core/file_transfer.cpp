@@ -502,11 +502,21 @@ std::string FileTransferReceiver::ResolveUniquePath(const std::string& full_path
 }
 
 std::string FileTransferReceiver::MakeUniqueTargetPath(const ActiveRecv& s, const std::string& rel_clean) {
-    std::string full = JoinPath(s.target_dir_utf8, rel_clean);
-    if (s.rename_on_collision && rel_clean.find('/') == std::string::npos) {
-        return ResolveUniquePath(full);
+    if (s.rename_on_collision) {
+        size_t slash = rel_clean.find('/');
+        std::string root = (slash == std::string::npos) ? rel_clean : rel_clean.substr(0, slash);
+        std::string rest = (slash == std::string::npos) ? "" : rel_clean.substr(slash + 1);
+        auto it = s.root_remap.find(root);
+        if (it != s.root_remap.end()) {
+            std::string mapped = it->second;
+            if (!rest.empty()) {
+                mapped += "/";
+                mapped += rest;
+            }
+            return JoinPath(s.target_dir_utf8, mapped);
+        }
     }
-    return full;
+    return JoinPath(s.target_dir_utf8, rel_clean);
 }
 
 void FileTransferReceiver::EmitProgress(ActiveRecv& s, bool force, bool finished, bool canceled, bool failed, const std::string& err) {
@@ -571,10 +581,12 @@ void FileTransferReceiver::HandleStart(uint64_t peer_id, const uint8_t* body, si
         if (!r.ReadString(rn, 1024)) return;
         if (SanitizeRelativePath(rn, clean)) {
             s.root_names.push_back(clean);
-            // Map root name to unique target on DragDrop so we don't clobber existing folders/files
-            std::string root_path = JoinPath(s.target_dir_utf8, clean);
-            if (!s.rename_on_collision) {
-                s.output_paths.push_back(root_path);
+            if (s.rename_on_collision) {
+                std::string unique_full = ResolveUniquePath(JoinPath(s.target_dir_utf8, clean));
+                s.root_remap[clean] = BaseName(unique_full);
+                s.output_paths.push_back(unique_full);
+            } else {
+                s.output_paths.push_back(JoinPath(s.target_dir_utf8, clean));
             }
         }
     }
@@ -621,9 +633,6 @@ void FileTransferReceiver::HandleEntryHeader(uint64_t peer_id, const uint8_t* bo
 
     s.current_name = rel_clean;
     std::string target_path = MakeUniqueTargetPath(s, rel_clean);
-    if (s.rename_on_collision && rel_clean.find('/') == std::string::npos) {
-        s.output_paths.push_back(target_path);
-    }
 
     if (is_dir) {
         CreateDirRecursive(target_path);

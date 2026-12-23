@@ -12,6 +12,7 @@
 #include "win/utf8_util.h"
 
 #include <algorithm>
+#include <chrono>
 #include <commctrl.h>
 #include <shlobj.h>
 
@@ -645,7 +646,17 @@ bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_d
     if (!target) return false;
 
     if (is_left_dragging && cfg_.share_files && cfg_.enable_edge_drag_drop) {
-        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_EDGE_DRAG, static_cast<WPARAM>(*target), 0);
+        int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        int64_t prev_ms = last_edge_drag_ms_.load();
+        if (now_ms - prev_ms >= 1500 && last_edge_drag_ms_.compare_exchange_strong(prev_ms, now_ms)) {
+            if (hwnd_) {
+                auto* tid = new uint64_t(*target);
+                if (!PostMessageW(hwnd_, WM_BKVM_EDGE_DRAG, 0, reinterpret_cast<LPARAM>(tid))) {
+                    delete tid;
+                }
+            }
+        }
         return false; // Let drag finish/cancel gracefully on UI thread
     }
 
@@ -1156,9 +1167,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
-        case WM_BKVM_EDGE_DRAG:
-            HandleEdgeDragEvent(static_cast<uint64_t>(wParam));
+        case WM_BKVM_EDGE_DRAG: {
+            auto* tid = reinterpret_cast<uint64_t*>(lParam);
+            if (tid) {
+                HandleEdgeDragEvent(*tid);
+                delete tid;
+            }
             return 0;
+        }
         case WM_BKVM_CURSOR_BEGIN:
             hook_.BeginCaptureCursor();
             return 0;

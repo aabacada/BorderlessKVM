@@ -90,6 +90,16 @@ bool TestFileTransfer() {
     CHECK_EQ(ReadFileStr(dst_dir / "我的文件夹" / "nested" / "big.bin"), big_data);
     CHECK_EQ(ReadFileStr(dst_dir / "我的文件夹" / "hello.txt"), "你好，无界键鼠！");
 
+    // 2b. Duplicate folder DragDrop collision renaming keeps nested files inside renamed folder
+    done = false;
+    last_done = {};
+    CHECK(sender.SendFiles(102, 1, FileTransferMode::DragDrop, {src_dir.string()}, dispatch, nullptr));
+    CHECK(done.load());
+    CHECK(last_done.finished);
+    CHECK_EQ(last_done.files_done, 2u);
+    CHECK_EQ(ReadFileStr(dst_dir / "我的文件夹 (1)" / "nested" / "big.bin"), big_data);
+    CHECK_EQ(ReadFileStr(dst_dir / "我的文件夹 (1)" / "hello.txt"), "你好，无界键鼠！");
+
     // 3. Cancellation test
     done = false;
     bool canceled_seen = false;
