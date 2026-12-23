@@ -34,6 +34,15 @@ public:
     void EnsureMachine(uint64_t id);
     void ReorderSlot(size_t from_idx, size_t to_idx);
 
+    uint64_t Version() const { return version_; }
+    void SetVersion(uint64_t v) { version_ = v; }
+    uint64_t BumpVersion() { return ++version_; }
+
+    // Returns true if the remote layout was newer and applied.
+    bool ApplyRemoteLayout(uint64_t remote_version, LayoutMode mode, const std::vector<uint64_t>& ids);
+    // When version_ == 0 (unconfigured), sorts known machines deterministically by ID.
+    void EnsureDeterministicDefaultOrder(const std::vector<uint64_t>& known_ids);
+
     std::optional<uint64_t> FindNeighbor(
         uint64_t current_id,
         Edge edge,
@@ -44,6 +53,7 @@ public:
 private:
     LayoutMode mode_ = LayoutMode::Row1x4;
     std::vector<uint64_t> order_;
+    uint64_t version_ = 0;
 };
 
 } // namespace bkvm

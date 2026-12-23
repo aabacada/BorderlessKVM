@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(BorderlessKVM VERSION 1.0.0 LANGUAGES C CXX)
+project(BorderlessKVM VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +69,10 @@ if(WIN32)
         src/win/drag_drop_detect.cpp
         src/win/input_hook.cpp
         src/win/clipboard_win.cpp
+        src/win/focus_overlay.cpp
+        src/win/ipc_pipe.cpp
+        src/win/service_win.cpp
+        src/win/worker_host.cpp
         src/win/system_win.cpp
         src/ui/layout_canvas.cpp
         src/ui/tray_icon.cpp

@@ -93,6 +93,7 @@ bool MeshNetwork::Start(
     if (listen_sock_ == kInvalidSocket) return false;
     if (out_bound_port) *out_bound_port = bound_port_;
 
+    stopping_ = false;
     running_ = true;
     accept_thread_ = std::thread(&MeshNetwork::AcceptLoop, this);
     maint_thread_ = std::thread(&MeshNetwork::MaintenanceLoop, this);
@@ -100,7 +101,9 @@ bool MeshNetwork::Start(
 }
 
 void MeshNetwork::Stop() {
+    stopping_ = true;
     running_ = false;
+    maint_cv_.notify_all();
     if (listen_sock_ != kInvalidSocket) {
         CloseSocket(listen_sock_);
         listen_sock_ = kInvalidSocket;
@@ -131,13 +134,28 @@ void MeshNetwork::Stop() {
 }
 
 void MeshNetwork::UpdateLocalScreen(const ScreenRect& screen) {
+    std::string name_copy;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         local_screen_ = screen;
+        name_copy = local_name_;
     }
     ByteWriter w;
     w.WriteScreenRect(screen);
-    w.WriteString(local_name_);
+    w.WriteString(name_copy);
+    BroadcastControl(MsgType::MachineMetaUpdate, w.Data().data(), w.Data().size());
+}
+
+void MeshNetwork::UpdateLocalName(const std::string& name) {
+    ScreenRect sr;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        local_name_ = name;
+        sr = local_screen_;
+    }
+    ByteWriter w;
+    w.WriteScreenRect(sr);
+    w.WriteString(name);
     BroadcastControl(MsgType::MachineMetaUpdate, w.Data().data(), w.Data().size());
 }
 
@@ -189,9 +207,12 @@ std::vector<MachineInfo> MeshNetwork::GetOnlinePeers() const {
 }
 
 void MeshNetwork::AcceptLoop() {
-    while (running_.load()) {
+    while (running_.load() && !stopping_.load()) {
         SocketHandle ls = listen_sock_;
         if (ls == kInvalidSocket) break;
+#ifndef _WIN32
+        if (ls < 0 || ls >= FD_SETSIZE) break;
+#endif
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(ls, &rfds);
@@ -234,7 +255,7 @@ void MeshNetwork::HandleAcceptedSocket(SocketHandle sock, const std::string& rem
 
 bool MeshNetwork::RunServerHandshake(SocketHandle sock, const std::string& remote_ip, std::shared_ptr<Connection>& out_conn) {
     std::vector<uint8_t> raw;
-    if (!RecvRawPacket(sock, raw, 4096, 4000, nullptr)) return false;
+    if (!RecvRawPacket(sock, raw, 4096, 4000, &stopping_)) return false;
 
     HelloPacket client_hello;
     bool auth_ok = false;
@@ -291,10 +312,10 @@ bool MeshNetwork::RunClientHandshake(SocketHandle sock, const std::string& remot
     crypto::RandomBytes(client_hello.nonce.data(), client_hello.nonce.size());
 
     std::vector<uint8_t> req = EncodeHelloPacket(client_hello, master_key_);
-    if (!SendRawPacket(sock, req, nullptr)) return false;
+    if (!SendRawPacket(sock, req, &stopping_)) return false;
 
     std::vector<uint8_t> raw;
-    if (!RecvRawPacket(sock, raw, 4096, 4000, nullptr)) return false;
+    if (!RecvRawPacket(sock, raw, 4096, 4000, &stopping_)) return false;
 
     HelloPacket server_hello;
     bool auth_ok = false;
@@ -327,7 +348,7 @@ bool MeshNetwork::RunClientHandshake(SocketHandle sock, const std::string& remot
 std::shared_ptr<MeshNetwork::Connection> MeshNetwork::EstablishOutbound(
     const std::string& host, uint16_t port, ChannelType ch, std::string*) {
     std::string resolved_ip;
-    SocketHandle sock = ConnectTcpWithTimeout(host, port, 2000, &resolved_ip);
+    SocketHandle sock = ConnectTcpWithTimeout(host, port, 2000, &resolved_ip, &stopping_);
     if (sock == kInvalidSocket) return nullptr;
 
     SetTcpNoDelay(sock, ch == ChannelType::Control);
@@ -607,9 +628,14 @@ void MeshNetwork::MaintenanceLoop() {
     auto last_hb = std::chrono::steady_clock::now();
     auto last_manual = std::chrono::steady_clock::now() - std::chrono::seconds(10);
 
-    while (running_.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        if (!running_.load()) break;
+    while (running_.load() && !stopping_.load()) {
+        {
+            std::unique_lock<std::mutex> lk(maint_mutex_);
+            maint_cv_.wait_for(lk, std::chrono::milliseconds(250), [&]() {
+                return !running_.load() || stopping_.load();
+            });
+        }
+        if (!running_.load() || stopping_.load()) break;
 
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hb).count() >= 2000) {
@@ -625,6 +651,7 @@ void MeshNetwork::MaintenanceLoop() {
                 manuals = manual_peers_;
             }
             for (const auto& spec : manuals) {
+                if (!running_.load() || stopping_.load()) break;
                 std::string host;
                 uint16_t port = kDefaultTcpPort;
                 if (!ParseHostPort(spec, kDefaultTcpPort, host, port)) continue;

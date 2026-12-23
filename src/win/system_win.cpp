@@ -126,5 +126,9 @@ void OpenFolderInExplorer(const std::string& path_utf8) {
     ShellExecuteW(nullptr, L"open", wp.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+bool LockLocalWorkstation() {
+    return LockWorkStation() != FALSE;
+}
+
 } // namespace win
 } // namespace bkvm

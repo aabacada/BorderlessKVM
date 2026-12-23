@@ -14,6 +14,7 @@ bool SetAutoStartEnabled(bool enable);
 bool IsAutoStartEnabled();
 bool AddFirewallRules(uint16_t udp_port, uint16_t tcp_port);
 void OpenFolderInExplorer(const std::string& path_utf8);
+bool LockLocalWorkstation();
 
 } // namespace win
 } // namespace bkvm

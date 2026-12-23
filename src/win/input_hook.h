@@ -23,11 +23,13 @@ struct HookCallbacks {
     // Emergency Ctrl+Alt+Home escape pressed while controlling remote
     std::function<void()> on_emergency_escape;
 
-    // Called when currently ControlledByRemote and injected cursor pushes past screen edge
-    std::function<void(Edge exit_edge, double norm_pos)> on_controlled_edge_exit;
+    // Global hotkeys (active when is_hotkeys_enabled returns true):
+    // cmd: 1..4 = focus slot 0..3, 100 = lock all PCs (Ctrl+Alt+L), 101 = toggle pause (Ctrl+Alt+P)
+    std::function<void(int cmd)> on_hotkey_action;
 
     // Query current state
     std::function<bool()> is_sharing_enabled;
+    std::function<bool()> is_hotkeys_enabled;
     std::function<bool()> is_avoid_corners;
     std::function<int()> get_corner_deadzone;
     std::function<bool()> is_controlling_remote;
@@ -45,24 +47,32 @@ public:
     // Show/hide transparent catcher window that hides the local cursor while controlling remote
     void BeginCaptureCursor();
     void EndCaptureCursor(const Point2D& restore_pos);
+    void MarkLocalCooldown(DWORD ms = 150);
 
 private:
     static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK KeyboardProc(int code, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK RawInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void CreateCatcherWindow(HINSTANCE hinst);
     void DestroyCatcherWindow();
+    void CreateRawInputWindow(HINSTANCE hinst);
+    void DestroyRawInputWindow();
+    void HandleRawMouse(int32_t dx, int32_t dy);
+    bool InCooldown() const;
 
     static InputHook* s_instance_;
 
     HHOOK mouse_hook_ = nullptr;
     HHOOK kbd_hook_ = nullptr;
     HWND catcher_hwnd_ = nullptr;
+    HWND raw_hwnd_ = nullptr;
     HCURSOR blank_cursor_ = nullptr;
     HookCallbacks cb_;
 
     std::atomic<bool> capturing_{false};
+    std::atomic<DWORD> cooldown_until_tick_{0};
     int32_t anchor_x_ = 0;
     int32_t anchor_y_ = 0;
     bool left_btn_down_ = false;

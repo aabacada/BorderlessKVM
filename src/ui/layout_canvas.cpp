@@ -52,7 +52,7 @@ void LayoutCanvas::SetData(LayoutMode mode, uint64_t local_id, const std::vector
 RECT LayoutCanvas::GetSlotRect(size_t idx, int cw, int ch) const {
     UINT dpi = win::GetDpiForWindowSafe(hwnd_);
     int pad = win::ScaleByDpi(12, dpi);
-    int gap = win::ScaleByDpi(12, dpi);
+    int gap = win::ScaleByDpi(18, dpi);
 
     if (mode_ == LayoutMode::Row1x4) {
         int card_w = (cw - pad * 2 - gap * 3) / 4;
@@ -200,6 +200,32 @@ void LayoutCanvas::Paint(HDC hdc) {
             RECT er = sr;
             DrawTextW(mem, empty_txt.c_str(), -1, &er, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
+    }
+
+    // Draw directional crossing arrows between adjacent slots
+    SetTextColor(mem, RGB(59, 130, 246));
+    if (mode_ == LayoutMode::Row1x4) {
+        for (size_t i = 0; i + 1 < kMaxMachines; ++i) {
+            RECT a = GetSlotRect(i, cw, ch);
+            RECT b = GetSlotRect(i + 1, cw, ch);
+            RECT ar{a.right, a.top, b.left, a.bottom};
+            DrawTextW(mem, L"\u21C4", -1, &ar, DT_CENTER | DT_VCENTER | DT_SINGLELINE); // ⇄
+        }
+    } else {
+        // Horizontal arrows: 0<->1, 2<->3
+        RECT r0 = GetSlotRect(0, cw, ch);
+        RECT r1 = GetSlotRect(1, cw, ch);
+        RECT r2 = GetSlotRect(2, cw, ch);
+        RECT r3 = GetSlotRect(3, cw, ch);
+        RECT h01{r0.right, r0.top, r1.left, r0.bottom};
+        RECT h23{r2.right, r2.top, r3.left, r2.bottom};
+        DrawTextW(mem, L"\u21C4", -1, &h01, DT_CENTER | DT_VCENTER | DT_SINGLELINE); // ⇄
+        DrawTextW(mem, L"\u21C4", -1, &h23, DT_CENTER | DT_VCENTER | DT_SINGLELINE); // ⇄
+        // Vertical arrows: 0<->2, 1<->3
+        RECT v02{r0.left, r0.bottom, r0.right, r2.top};
+        RECT v13{r1.left, r1.bottom, r1.right, r3.top};
+        DrawTextW(mem, L"\u21C5", -1, &v02, DT_CENTER | DT_VCENTER | DT_SINGLELINE); // ⇅
+        DrawTextW(mem, L"\u21C5", -1, &v13, DT_CENTER | DT_VCENTER | DT_SINGLELINE); // ⇅
     }
 
     SelectObject(mem, old_font);

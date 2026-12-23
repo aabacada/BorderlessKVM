@@ -34,6 +34,9 @@ struct TransferPlan {
 
 bool BuildTransferPlan(const std::vector<std::string>& source_paths_utf8, TransferPlan& out_plan);
 
+// Removes all files and subdirectories inside dir_utf8 while preserving dir_utf8 itself.
+bool CleanupDirectoryContents(const std::string& dir_utf8);
+
 class FileTransferSender {
 public:
     using SendMsgFn = std::function<bool(MsgType type, const uint8_t* body, size_t len)>;

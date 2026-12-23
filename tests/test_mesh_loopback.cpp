@@ -139,6 +139,40 @@ bool TestMeshLoopback() {
     std::string got((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     CHECK_EQ(got, payload_text);
 
+    // CleanupDirectoryContents must empty dst_dir while keeping dst_dir itself
+    CHECK(CleanupDirectoryContents(dst_dir.string()));
+    CHECK(fs::exists(dst_dir));
+    CHECK(!fs::exists(dst_dir / "sample.txt"));
+
+    // Broadcast alias update and verify node B receives updated name
+    node_a.UpdateLocalName("CustomAlias-A");
+    for (int i = 0; i < 40; ++i) {
+        auto peers = node_b.GetOnlinePeers();
+        if (!peers.empty() && peers[0].name == "CustomAlias-A") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    auto peers_b = node_b.GetOnlinePeers();
+    CHECK(!peers_b.empty() && peers_b[0].name == "CustomAlias-A");
+
+    // Rapid Stop() + key rotation must finish quickly (<1500ms) and reject old key
+    auto t0 = std::chrono::steady_clock::now();
+    node_a.Stop();
+    auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(stop_ms < 1500);
+
+    crypto::Key32 new_key = crypto::DeriveMasterKey("NEWKEY9999999999");
+    std::atomic<bool> auth_failed{false};
+    cbb.on_auth_failed = [&](const std::string&, uint16_t) { auth_failed = true; };
+    node_b.Stop();
+    CHECK(node_b.Start(20, "PC-B", 0, ScreenRect{0, 0, 2560, 1440}, new_key, {}, cbb, &port_b));
+    CHECK(node_a.Start(10, "PC-A", 0, ScreenRect{0, 0, 1920, 1080}, key, {}, cba, &port_a));
+    node_a.ConnectToPeer("127.0.0.1", port_b, 20);
+    for (int i = 0; i < 40 && !auth_failed.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(auth_failed.load());
+    CHECK(!node_b.IsPeerConnected(10));
+
     node_a.Stop();
     node_b.Stop();
     fs::remove_all(tmp);

@@ -52,11 +52,34 @@ bool TestLayout() {
     CHECK_EQ(static_cast<int>(c4.edge), static_cast<int>(Edge::Right));
     CHECK(std::fabs(c4.norm_pos - 0.5) < 0.01);
 
-    // 5. Negative multi-monitor virtual screen mapping
+    // 5. Negative multi-monitor virtual screen mapping (6px inset)
     ScreenRect multi{-1920, -200, 3840, 1440};
     Point2D entry = MapEntryPosition(multi, Edge::Left, 0.5);
-    CHECK_EQ(entry.x, -1918);
+    CHECK_EQ(entry.x, -1914);
     CHECK(entry.y >= 515 && entry.y <= 525);
+
+    // 6. Inclusive edge crossing when clamped delta ends exactly on boundary
+    auto c5 = CheckEdgeCrossing(scr, 1915, 540, 4, 0, true, 48); // nx = 1919 == right
+    CHECK_EQ(static_cast<int>(c5.edge), static_cast<int>(Edge::Right));
+    auto c6 = CheckEdgeCrossing(scr, 4, 540, -4, 0, true, 48); // nx = 0 == left
+    CHECK_EQ(static_cast<int>(c6.edge), static_cast<int>(Edge::Left));
+
+    // 7. Deterministic default order when version == 0
+    LayoutManager lm2;
+    lm2.EnsureDeterministicDefaultOrder({300, 100, 200});
+    CHECK_EQ(lm2.Order().size(), 3u);
+    CHECK_EQ(lm2.Order()[0], 100u);
+    CHECK_EQ(lm2.Order()[1], 200u);
+    CHECK_EQ(lm2.Order()[2], 300u);
+
+    // 8. Versioned LayoutSync merge rejects stale versions and accepts newer
+    CHECK(lm2.ApplyRemoteLayout(2, LayoutMode::Grid2x2, {200, 300, 100}));
+    CHECK_EQ(lm2.Version(), 2u);
+    CHECK_EQ(static_cast<int>(lm2.Mode()), static_cast<int>(LayoutMode::Grid2x2));
+    CHECK_EQ(lm2.Order()[0], 200u);
+    CHECK(!lm2.ApplyRemoteLayout(1, LayoutMode::Row1x4, {100, 200, 300}));
+    CHECK(!lm2.ApplyRemoteLayout(2, LayoutMode::Row1x4, {100, 200, 300}));
+    CHECK_EQ(lm2.Order()[0], 200u);
 
     return true;
 }

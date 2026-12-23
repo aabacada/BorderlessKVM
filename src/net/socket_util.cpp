@@ -156,7 +156,11 @@ SocketHandle CreateTcpListener(uint16_t port, uint16_t* out_bound_port, const ch
     return s;
 }
 
-SocketHandle ConnectTcpWithTimeout(const std::string& host, uint16_t port, int timeout_ms, std::string* out_ip) {
+SocketHandle ConnectTcpWithTimeout(const std::string& host, uint16_t port, int timeout_ms,
+                                   std::string* out_ip,
+                                   const std::atomic<bool>* stop_flag) {
+    if (stop_flag && stop_flag->load()) return kInvalidSocket;
+
     struct addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -170,8 +174,15 @@ SocketHandle ConnectTcpWithTimeout(const std::string& host, uint16_t port, int t
 
     SocketHandle sock = kInvalidSocket;
     for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+        if (stop_flag && stop_flag->load()) break;
         SocketHandle s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (s == kInvalidSocket) continue;
+#ifndef _WIN32
+        if (s < 0 || s >= FD_SETSIZE) {
+            CloseSocket(s);
+            continue;
+        }
+#endif
 
         SetNonBlocking(s, true);
         int rc = connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen));
@@ -188,17 +199,123 @@ SocketHandle ConnectTcpWithTimeout(const std::string& host, uint16_t port, int t
             continue;
         }
 
+        int elapsed_ms = 0;
+        const int total_ms = std::max(100, timeout_ms);
+        bool connected = false;
+        while (elapsed_ms < total_ms) {
+            if (stop_flag && stop_flag->load()) break;
+            int wait_ms = std::min(100, total_ms - elapsed_ms);
+            fd_set wfds, efds;
+            FD_ZERO(&wfds);
+            FD_ZERO(&efds);
+            FD_SET(s, &wfds);
+            FD_SET(s, &efds);
+            struct timeval tv{};
+            tv.tv_sec = wait_ms / 1000;
+            tv.tv_usec = (wait_ms % 1000) * 1000;
+
+            int sel = select(static_cast<int>(s) + 1, nullptr, &wfds, &efds, &tv);
+            if (sel == 0) {
+                elapsed_ms += wait_ms;
+                continue;
+            }
+            if (sel > 0 && (FD_ISSET(s, &wfds) || FD_ISSET(s, &efds))) {
+                int so_err = 0;
+#ifdef _WIN32
+                int elen = sizeof(so_err);
+#else
+                socklen_t elen = sizeof(so_err);
+#endif
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &elen) == 0 && so_err == 0) {
+                    SetNonBlocking(s, false);
+                    sock = s;
+                    connected = true;
+                    if (out_ip && p->ai_family == AF_INET) {
+                        *out_ip = IpToString(reinterpret_cast<struct sockaddr_in*>(p->ai_addr)->sin_addr);
+                    }
+                }
+                break;
+            }
+            if (sel < 0 && InterruptedError()) continue;
+            break;
+        }
+        if (connected) break;
+        CloseSocket(s);
+    }
+
+    freeaddrinfo(res);
+    return sock;
+}
+
+TcpProbeResult ProbeTcpEndpoint(const std::string& host, uint16_t port, int timeout_ms) {
+    TcpProbeResult result;
+    struct addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    std::string port_str = std::to_string(port);
+    struct addrinfo* res = nullptr;
+    if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res) != 0 || !res) {
+        result.detail_zh = "域名或地址解析失败，请检查输入的 IP/主机名";
+        return result;
+    }
+
+    bool saw_refused = false;
+    bool saw_timeout = false;
+    std::string resolved_ip;
+    int last_err = 0;
+
+    for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+        if (p->ai_family == AF_INET && resolved_ip.empty()) {
+            resolved_ip = IpToString(reinterpret_cast<struct sockaddr_in*>(p->ai_addr)->sin_addr);
+        }
+        SocketHandle s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s == kInvalidSocket) continue;
+#ifndef _WIN32
+        if (s < 0 || s >= FD_SETSIZE) {
+            CloseSocket(s);
+            continue;
+        }
+#endif
+        SetNonBlocking(s, true);
+        int rc = connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen));
+        if (rc == 0) {
+            CloseSocket(s);
+            freeaddrinfo(res);
+            result.ok = true;
+            result.detail_zh = "端口可达 (" + resolved_ip + ":" + port_str + ")";
+            return result;
+        }
+        if (!WouldBlockError()) {
+#ifdef _WIN32
+            last_err = WSAGetLastError();
+            if (last_err == WSAECONNREFUSED) saw_refused = true;
+#else
+            last_err = errno;
+            if (last_err == ECONNREFUSED) saw_refused = true;
+#endif
+            CloseSocket(s);
+            continue;
+        }
+
         fd_set wfds, efds;
         FD_ZERO(&wfds);
         FD_ZERO(&efds);
         FD_SET(s, &wfds);
         FD_SET(s, &efds);
         struct timeval tv{};
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        int t = std::max(200, timeout_ms);
+        tv.tv_sec = t / 1000;
+        tv.tv_usec = (t % 1000) * 1000;
 
         int sel = select(static_cast<int>(s) + 1, nullptr, &wfds, &efds, &tv);
-        if (sel > 0 && FD_ISSET(s, &wfds) && !FD_ISSET(s, &efds)) {
+        if (sel == 0) {
+            saw_timeout = true;
+            CloseSocket(s);
+            continue;
+        }
+        if (sel > 0) {
             int so_err = 0;
 #ifdef _WIN32
             int elen = sizeof(so_err);
@@ -206,19 +323,33 @@ SocketHandle ConnectTcpWithTimeout(const std::string& host, uint16_t port, int t
             socklen_t elen = sizeof(so_err);
 #endif
             if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &elen) == 0 && so_err == 0) {
-                SetNonBlocking(s, false);
-                sock = s;
-                if (out_ip && p->ai_family == AF_INET) {
-                    *out_ip = IpToString(reinterpret_cast<struct sockaddr_in*>(p->ai_addr)->sin_addr);
-                }
-                break;
+                CloseSocket(s);
+                freeaddrinfo(res);
+                result.ok = true;
+                result.detail_zh = "端口可达 (" + resolved_ip + ":" + port_str + ")";
+                return result;
             }
+            last_err = so_err;
+#ifdef _WIN32
+            if (so_err == WSAECONNREFUSED) saw_refused = true;
+            else if (so_err == WSAETIMEDOUT) saw_timeout = true;
+#else
+            if (so_err == ECONNREFUSED) saw_refused = true;
+            else if (so_err == ETIMEDOUT) saw_timeout = true;
+#endif
         }
         CloseSocket(s);
     }
 
     freeaddrinfo(res);
-    return sock;
+    if (saw_refused) {
+        result.detail_zh = "连接被拒绝：对方主机在线，但无界键鼠未运行或端口不一致 (" + resolved_ip + ":" + port_str + ")";
+    } else if (saw_timeout) {
+        result.detail_zh = "连接超时：可能被防火墙拦截、不在同一网段或目标主机未开机 (" + resolved_ip + ":" + port_str + ")";
+    } else {
+        result.detail_zh = "无法连接 (" + resolved_ip + ":" + port_str + ")，错误码: " + std::to_string(last_err);
+    }
+    return result;
 }
 
 bool SendAll(SocketHandle s, const uint8_t* data, size_t len, const std::atomic<bool>* stop_flag) {

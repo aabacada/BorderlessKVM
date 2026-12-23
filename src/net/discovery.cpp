@@ -80,6 +80,12 @@ void DiscoveryService::UpdateLocalScreen(const ScreenRect& screen) {
     local_screen_ = screen;
 }
 
+void DiscoveryService::UpdateLocalName(const std::string& name) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    local_name_ = name;
+    trigger_send_ = true;
+}
+
 void DiscoveryService::UpdateMasterKey(const crypto::Key32& master_key) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     master_key_ = master_key;
@@ -108,10 +114,10 @@ void DiscoveryService::SendBeacon() {
     b.tcp_port = tcp_port_;
     b.machine_id = local_id_;
     b.timestamp_sec = static_cast<uint64_t>(std::time(nullptr));
-    b.name_utf8 = local_name_;
     crypto::Key32 key;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
+        b.name_utf8 = local_name_;
         b.virtual_screen = local_screen_;
         key = master_key_;
     }

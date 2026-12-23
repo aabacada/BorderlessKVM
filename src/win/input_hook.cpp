@@ -20,6 +20,7 @@ HCURSOR CreateBlankCursor() {
 }
 
 const wchar_t* kCatcherClass = L"BorderlessKVMCursorCatcher";
+const wchar_t* kRawInputClass = L"BorderlessKVMRawInputWnd";
 
 } // namespace
 
@@ -34,6 +35,27 @@ LRESULT CALLBACK InputHook::CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
     }
     if (msg == WM_MOUSEACTIVATE) {
         return MA_NOACTIVATE;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK InputHook::RawInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INPUT && s_instance_) {
+        UINT size = 0;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 &&
+            size > 0 && size <= 1024) {
+            uint8_t buf[1024];
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == size) {
+                auto* ri = reinterpret_cast<RAWINPUT*>(buf);
+                if (ri->header.dwType == RIM_TYPEMOUSE) {
+                    const RAWMOUSE& rm = ri->data.mouse;
+                    if ((rm.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (rm.lLastX != 0 || rm.lLastY != 0)) {
+                        s_instance_->HandleRawMouse(rm.lLastX, rm.lLastY);
+                    }
+                }
+            }
+        }
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -72,11 +94,45 @@ void InputHook::DestroyCatcherWindow() {
     }
 }
 
+void InputHook::CreateRawInputWindow(HINSTANCE hinst) {
+    if (raw_hwnd_) return;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = RawInputWndProc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = kRawInputClass;
+    RegisterClassExW(&wc);
+
+    raw_hwnd_ = CreateWindowExW(0, kRawInputClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hinst, nullptr);
+    if (raw_hwnd_) {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01; // Generic Desktop
+        rid.usUsage = 0x02;     // Mouse
+        rid.dwFlags = RIDEV_INPUTSINK;
+        rid.hwndTarget = raw_hwnd_;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    }
+}
+
+void InputHook::DestroyRawInputWindow() {
+    if (raw_hwnd_) {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01;
+        rid.usUsage = 0x02;
+        rid.dwFlags = RIDEV_REMOVE;
+        rid.hwndTarget = nullptr;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        DestroyWindow(raw_hwnd_);
+        raw_hwnd_ = nullptr;
+    }
+}
+
 bool InputHook::Start(HINSTANCE hinst, HookCallbacks callbacks) {
     Stop();
     cb_ = std::move(callbacks);
     s_instance_ = this;
     CreateCatcherWindow(hinst);
+    CreateRawInputWindow(hinst);
 
     mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, hinst, 0);
     kbd_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, hinst, 0);
@@ -93,10 +149,22 @@ void InputHook::Stop() {
         UnhookWindowsHookEx(kbd_hook_);
         kbd_hook_ = nullptr;
     }
+    DestroyRawInputWindow();
     DestroyCatcherWindow();
     if (s_instance_ == this) {
         s_instance_ = nullptr;
     }
+}
+
+void InputHook::MarkLocalCooldown(DWORD ms) {
+    cooldown_until_tick_.store(GetTickCount() + ms);
+}
+
+bool InputHook::InCooldown() const {
+    DWORD until = cooldown_until_tick_.load();
+    if (until == 0) return false;
+    DWORD now = GetTickCount();
+    return static_cast<LONG>(until - now) > 0;
 }
 
 void InputHook::BeginCaptureCursor() {
@@ -121,6 +189,28 @@ void InputHook::EndCaptureCursor(const Point2D& restore_pos) {
         ShowWindow(catcher_hwnd_, SW_HIDE);
     }
     SetCursorPos(restore_pos.x, restore_pos.y);
+    MarkLocalCooldown(150);
+}
+
+void InputHook::HandleRawMouse(int32_t dx, int32_t dy) {
+    if (capturing_.load()) return;
+    if (InCooldown()) return;
+    if (!cb_.is_sharing_enabled || !cb_.is_sharing_enabled()) return;
+    if (cb_.is_controlling_remote && cb_.is_controlling_remote()) return;
+    if (cb_.is_controlled_by_remote && cb_.is_controlled_by_remote()) return;
+
+    POINT cur{};
+    GetCursorPos(&cur);
+    ScreenRect vs = GetVirtualScreenRect();
+    bool avoid = cb_.is_avoid_corners ? cb_.is_avoid_corners() : true;
+    int dz = cb_.get_corner_deadzone ? cb_.get_corner_deadzone() : 48;
+
+    EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
+    if (ec.edge != Edge::None && cb_.on_local_edge_cross) {
+        if (cb_.on_local_edge_cross(ec.edge, ec.norm_pos, left_btn_down_)) {
+            BeginCaptureCursor();
+        }
+    }
 }
 
 LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
@@ -130,24 +220,8 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
     InputHook* self = s_instance_;
     auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
 
-    // Track injected events separately so remote-controlled PC can detect edge exit
-    const bool is_injected = (ms->dwExtraInfo == kBkvmExtraInfo);
-    if (is_injected) {
-        if (wParam == WM_MOUSEMOVE && self->cb_.is_controlled_by_remote && self->cb_.is_controlled_by_remote()) {
-            POINT cur{};
-            GetCursorPos(&cur);
-            ScreenRect vs = GetVirtualScreenRect();
-            int32_t dx = ms->pt.x - cur.x;
-            int32_t dy = ms->pt.y - cur.y;
-            if (dx != 0 || dy != 0) {
-                bool avoid = self->cb_.is_avoid_corners ? self->cb_.is_avoid_corners() : true;
-                int dz = self->cb_.get_corner_deadzone ? self->cb_.get_corner_deadzone() : 48;
-                EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
-                if (ec.edge != Edge::None && self->cb_.on_controlled_edge_exit) {
-                    self->cb_.on_controlled_edge_exit(ec.edge, ec.norm_pos);
-                }
-            }
-        }
+    // Ignore our own injected events (edge-exit is now evaluated in unclamped MouseMoveRel handler)
+    if (ms->dwExtraInfo == kBkvmExtraInfo) {
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
@@ -214,8 +288,9 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         }
     }
 
-    // Local mode: detect edge crossing
+    // Local mode: detect edge crossing (skip during post-return cooldown)
     if (wParam == WM_MOUSEMOVE &&
+        !self->InCooldown() &&
         self->cb_.is_sharing_enabled && self->cb_.is_sharing_enabled() &&
         !(self->cb_.is_controlled_by_remote && self->cb_.is_controlled_by_remote())) {
         POINT cur{};
@@ -229,6 +304,7 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
         if (ec.edge != Edge::None && self->cb_.on_local_edge_cross) {
             if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos, self->left_btn_down_)) {
+                self->BeginCaptureCursor();
                 return 1;
             }
         }
@@ -247,20 +323,38 @@ LRESULT CALLBACK InputHook::KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
-    const bool controlling = self->capturing_.load() && self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
-    if (!controlling) {
-        return CallNextHookEx(nullptr, code, wParam, lParam);
-    }
-
     const bool is_up = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
     const bool is_ext = (kb->flags & LLKHF_EXTENDED) != 0;
+    const bool ctrl_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt_down = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool controlling = self->capturing_.load() && self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
 
     // Emergency escape hotkey: Ctrl + Alt + Home
-    if (!is_up && kb->vkCode == VK_HOME &&
-        (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
-        (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+    if (!is_up && ctrl_down && alt_down && kb->vkCode == VK_HOME && controlling) {
         if (self->cb_.on_emergency_escape) self->cb_.on_emergency_escape();
         return 1;
+    }
+
+    // Global hotkeys (active in both Local and ControllingRemote modes when enabled)
+    if (!is_up && ctrl_down && alt_down &&
+        self->cb_.is_hotkeys_enabled && self->cb_.is_hotkeys_enabled() &&
+        self->cb_.on_hotkey_action) {
+        int cmd = 0;
+        if (kb->vkCode >= '1' && kb->vkCode <= '4') {
+            cmd = static_cast<int>(kb->vkCode - '0'); // 1..4
+        } else if (kb->vkCode == 'L') {
+            cmd = 100; // Lock all PCs
+        } else if (kb->vkCode == 'P') {
+            cmd = 101; // Pause/Resume sharing
+        }
+        if (cmd != 0) {
+            self->cb_.on_hotkey_action(cmd);
+            return 1;
+        }
+    }
+
+    if (!controlling) {
+        return CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
     if (self->cb_.on_remote_key) {

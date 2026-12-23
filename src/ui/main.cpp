@@ -2,6 +2,9 @@
 #include "ui/main_window.h"
 #include "ui/resource.h"
 #include "win/dpi.h"
+#include "win/service_win.h"
+#include "win/utf8_util.h"
+#include "win/worker_host.h"
 
 #include <commctrl.h>
 #include <objbase.h>
@@ -9,8 +12,31 @@
 #include <windows.h>
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
-    // Enforce single instance per user session
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\BorderlessKVM_SingleInstance");
+    bkvm::win::MigrateLegacyConfigIfNeeded();
+
+    if (lpCmdLine) {
+        if (wcsstr(lpCmdLine, L"--service") != nullptr) {
+            return bkvm::win::RunServiceMain();
+        }
+        if (wcsstr(lpCmdLine, L"--worker") != nullptr) {
+            return bkvm::win::RunWorkerMain(hInstance);
+        }
+        if (wcsstr(lpCmdLine, L"--install-service") != nullptr) {
+            return bkvm::win::InstallWindowsService() ? 0 : 1;
+        }
+        if (wcsstr(lpCmdLine, L"--start-service") != nullptr) {
+            return bkvm::win::StartWindowsService() ? 0 : 1;
+        }
+        if (wcsstr(lpCmdLine, L"--stop-service") != nullptr) {
+            return bkvm::win::StopWindowsService() ? 0 : 1;
+        }
+        if (wcsstr(lpCmdLine, L"--uninstall-service") != nullptr) {
+            return bkvm::win::UninstallWindowsService() ? 0 : 1;
+        }
+    }
+
+    // Enforce single UI instance per user session (separate mutex from worker)
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\BorderlessKVM_UI_Instance");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(bkvm::ui::MainWindow::WindowClassName(), nullptr);
         if (existing) {
@@ -24,7 +50,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int) {
 
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS;
+    icc.dwICC = ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES;
     InitCommonControlsEx(&icc);
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

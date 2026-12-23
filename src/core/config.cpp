@@ -108,6 +108,8 @@ void EnsureConfigDefaults(AppConfig& cfg, const std::string& default_machine_nam
     if (cfg.tcp_port == 0) cfg.tcp_port = kDefaultTcpPort;
     if (cfg.corner_deadzone_px < 0) cfg.corner_deadzone_px = 0;
     if (cfg.corner_deadzone_px > 200) cfg.corner_deadzone_px = 200;
+    if (cfg.mouse_sensitivity_pct < 50) cfg.mouse_sensitivity_pct = 50;
+    if (cfg.mouse_sensitivity_pct > 200) cfg.mouse_sensitivity_pct = 200;
     if (std::find(cfg.layout_order.begin(), cfg.layout_order.end(), cfg.machine_id) == cfg.layout_order.end()) {
         cfg.layout_order.insert(cfg.layout_order.begin(), cfg.machine_id);
     }
@@ -188,6 +190,16 @@ bool LoadConfig(const std::string& path_utf8, AppConfig& cfg) {
             cfg.start_minimized = ParseBool(val, cfg.start_minimized);
         } else if (key == "auto_start") {
             cfg.auto_start = ParseBool(val, cfg.auto_start);
+        } else if (key == "layout_version") {
+            try { cfg.layout_version = std::stoull(val); } catch (...) {}
+        } else if (key == "enable_hotkeys") {
+            cfg.enable_hotkeys = ParseBool(val, cfg.enable_hotkeys);
+        } else if (key == "show_focus_glow") {
+            cfg.show_focus_glow = ParseBool(val, cfg.show_focus_glow);
+        } else if (key == "auto_mouse_sensitivity") {
+            cfg.auto_mouse_sensitivity = ParseBool(val, cfg.auto_mouse_sensitivity);
+        } else if (key == "mouse_sensitivity_pct") {
+            try { cfg.mouse_sensitivity_pct = std::stoi(val); } catch (...) {}
         }
     }
     return true;
@@ -206,6 +218,7 @@ bool SaveConfig(const std::string& path_utf8, const AppConfig& cfg) {
     oss << "udp_port=" << cfg.udp_port << "\n";
     oss << "tcp_port=" << cfg.tcp_port << "\n";
     oss << "layout_mode=" << (cfg.layout_mode == LayoutMode::Grid2x2 ? "grid2x2" : "row1x4") << "\n";
+    oss << "layout_version=" << cfg.layout_version << "\n";
 
     oss << "layout_order=";
     for (size_t i = 0; i < cfg.layout_order.size(); ++i) {
@@ -231,6 +244,10 @@ bool SaveConfig(const std::string& path_utf8, const AppConfig& cfg) {
     oss << "receive_dir=" << cfg.receive_dir << "\n";
     oss << "start_minimized=" << (cfg.start_minimized ? 1 : 0) << "\n";
     oss << "auto_start=" << (cfg.auto_start ? 1 : 0) << "\n";
+    oss << "enable_hotkeys=" << (cfg.enable_hotkeys ? 1 : 0) << "\n";
+    oss << "show_focus_glow=" << (cfg.show_focus_glow ? 1 : 0) << "\n";
+    oss << "auto_mouse_sensitivity=" << (cfg.auto_mouse_sensitivity ? 1 : 0) << "\n";
+    oss << "mouse_sensitivity_pct=" << cfg.mouse_sensitivity_pct << "\n";
 
     std::string data = oss.str();
     size_t written = std::fwrite(data.data(), 1, data.size(), f);

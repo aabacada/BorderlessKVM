@@ -82,5 +82,54 @@ bool TestProtocol() {
     CHECK(server.Open(frame2.data() + 4, frame2.size() - 4, out_type, out_body));
     CHECK_EQ(static_cast<int>(out_type), static_cast<int>(MsgType::Heartbeat));
 
+    // 4. LayoutSync, LockScreen, FileClipOffer roundtrips
+    {
+        ByteWriter w;
+        w.WriteU64(7);
+        w.WriteU8(1);
+        w.WriteU32(2);
+        w.WriteU64(101);
+        w.WriteU64(202);
+        std::vector<uint8_t> f;
+        CHECK(client.Seal(MsgType::LayoutSync, w.Data().data(), w.Data().size(), f));
+        CHECK(server.Open(f.data() + 4, f.size() - 4, out_type, out_body));
+        CHECK_EQ(static_cast<int>(out_type), static_cast<int>(MsgType::LayoutSync));
+        ByteReader r(out_body.data(), out_body.size());
+        uint64_t ver = 0, id1 = 0, id2 = 0;
+        uint8_t m = 0;
+        uint32_t cnt = 0;
+        CHECK(r.ReadU64(ver) && r.ReadU8(m) && r.ReadU32(cnt) && r.ReadU64(id1) && r.ReadU64(id2));
+        CHECK_EQ(ver, 7u);
+        CHECK_EQ(cnt, 2u);
+        CHECK_EQ(id1, 101u);
+        CHECK_EQ(id2, 202u);
+    }
+    {
+        std::vector<uint8_t> f;
+        CHECK(client.Seal(MsgType::LockScreen, nullptr, 0, f));
+        CHECK(server.Open(f.data() + 4, f.size() - 4, out_type, out_body));
+        CHECK_EQ(static_cast<int>(out_type), static_cast<int>(MsgType::LockScreen));
+    }
+    {
+        ByteWriter w;
+        w.WriteU64(999);
+        w.WriteU64(123456);
+        w.WriteU32(2);
+        w.WriteU32(1);
+        w.WriteString("report.pdf");
+        std::vector<uint8_t> f;
+        CHECK(client.Seal(MsgType::FileClipOffer, w.Data().data(), w.Data().size(), f));
+        CHECK(server.Open(f.data() + 4, f.size() - 4, out_type, out_body));
+        CHECK_EQ(static_cast<int>(out_type), static_cast<int>(MsgType::FileClipOffer));
+        ByteReader r(out_body.data(), out_body.size());
+        uint64_t oid = 0, bytes = 0;
+        uint32_t fc = 0, rc = 0;
+        std::string rn;
+        CHECK(r.ReadU64(oid) && r.ReadU64(bytes) && r.ReadU32(fc) && r.ReadU32(rc) && r.ReadString(rn));
+        CHECK_EQ(oid, 999u);
+        CHECK_EQ(bytes, 123456u);
+        CHECK_EQ(rn, "report.pdf");
+    }
+
     return true;
 }

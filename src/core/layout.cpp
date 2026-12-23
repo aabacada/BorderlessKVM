@@ -60,28 +60,28 @@ EdgeCrossing CheckEdgeCrossing(
     const int32_t nx = x + dx;
     const int32_t ny = y + dy;
 
-    if ((x <= left || nx < left) && dx < 0) {
+    if ((x <= left || nx <= left) && dx < 0) {
         if (in_vertical_range(y)) {
             result.edge = Edge::Left;
             result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
             return result;
         }
     }
-    if ((x >= right || nx > right) && dx > 0) {
+    if ((x >= right || nx >= right) && dx > 0) {
         if (in_vertical_range(y)) {
             result.edge = Edge::Right;
             result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
             return result;
         }
     }
-    if ((y <= top || ny < top) && dy < 0) {
+    if ((y <= top || ny <= top) && dy < 0) {
         if (in_horizontal_range(x)) {
             result.edge = Edge::Top;
             result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
             return result;
         }
     }
-    if ((y >= bottom || ny > bottom) && dy > 0) {
+    if ((y >= bottom || ny >= bottom) && dy > 0) {
         if (in_horizontal_range(x)) {
             result.edge = Edge::Bottom;
             result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
@@ -94,7 +94,7 @@ EdgeCrossing CheckEdgeCrossing(
 Point2D MapEntryPosition(const ScreenRect& target_screen, Edge entry_edge, double norm_pos) {
     Point2D pt;
     double n = Clamp01(norm_pos);
-    int32_t inset = 2;
+    int32_t inset = 6;
     switch (entry_edge) {
         case Edge::Left:
             pt.x = target_screen.left + inset;
@@ -148,6 +148,33 @@ void LayoutManager::EnsureMachine(uint64_t id) {
 void LayoutManager::ReorderSlot(size_t from_idx, size_t to_idx) {
     if (from_idx >= order_.size() || to_idx >= order_.size() || from_idx == to_idx) return;
     std::swap(order_[from_idx], order_[to_idx]);
+}
+
+bool LayoutManager::ApplyRemoteLayout(uint64_t remote_version, LayoutMode mode, const std::vector<uint64_t>& ids) {
+    if (remote_version == 0 || remote_version < version_) {
+        return false;
+    }
+    if (remote_version == version_) {
+        return false;
+    }
+    mode_ = mode;
+    SetOrder(ids);
+    version_ = remote_version;
+    return true;
+}
+
+void LayoutManager::EnsureDeterministicDefaultOrder(const std::vector<uint64_t>& known_ids) {
+    if (version_ != 0) return;
+    std::vector<uint64_t> unique;
+    for (uint64_t id : known_ids) {
+        if (id == 0) continue;
+        if (std::find(unique.begin(), unique.end(), id) == unique.end()) {
+            unique.push_back(id);
+        }
+    }
+    std::sort(unique.begin(), unique.end());
+    if (unique.size() > kMaxMachines) unique.resize(kMaxMachines);
+    order_ = std::move(unique);
 }
 
 std::vector<uint64_t> LayoutManager::BuildSlots(size_t max_slots) const {

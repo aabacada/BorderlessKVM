@@ -24,7 +24,7 @@ std::string WideToUtf8(const std::wstring& w) {
     return s;
 }
 
-std::string GetAppDataConfigPathUtf8() {
+std::string GetLegacyUserConfigPathUtf8() {
     wchar_t path[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
         std::wstring p = path;
@@ -32,6 +32,57 @@ std::string GetAppDataConfigPathUtf8() {
         return WideToUtf8(p);
     }
     return "config.ini";
+}
+
+std::string GetMachineConfigPathUtf8() {
+    wchar_t path[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, path))) {
+        std::wstring p = path;
+        p += L"\\BorderlessKVM\\config.ini";
+        return WideToUtf8(p);
+    }
+    return GetLegacyUserConfigPathUtf8();
+}
+
+std::string GetAppDataConfigPathUtf8() {
+    // Prefer ProgramData shared config so standalone & service modes share the same settings.
+    // Falls back to %APPDATA% if ProgramData is unavailable.
+    std::string machine = GetMachineConfigPathUtf8();
+    if (!machine.empty()) {
+        DWORD attr = GetFileAttributesW(Utf8ToWide(machine).c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES) {
+            return machine;
+        }
+    }
+    return GetLegacyUserConfigPathUtf8();
+}
+
+void MigrateLegacyConfigIfNeeded() {
+    std::string machine = GetMachineConfigPathUtf8();
+    std::string legacy = GetLegacyUserConfigPathUtf8();
+    if (machine.empty() || legacy.empty() || machine == legacy) return;
+    std::wstring wm = Utf8ToWide(machine);
+    std::wstring wl = Utf8ToWide(legacy);
+    if (GetFileAttributesW(wm.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesW(wl.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+
+    size_t pos = wm.find_last_of(L"\\/");
+    if (pos != std::wstring::npos) {
+        std::wstring dir = wm.substr(0, pos);
+        CreateDirectoryW(dir.c_str(), nullptr);
+    }
+    CopyFileW(wl.c_str(), wm.c_str(), TRUE);
+}
+
+std::string GetClipCacheDirUtf8() {
+    wchar_t tmp[MAX_PATH] = {};
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    std::wstring p = (n > 0) ? std::wstring(tmp, n) : std::wstring(L".\\");
+    if (!p.empty() && p.back() != L'\\' && p.back() != L'/') p.push_back(L'\\');
+    p += L"BorderlessKVM\\ClipCache";
+    CreateDirectoryW((p.substr(0, p.find_last_of(L'\\'))).c_str(), nullptr);
+    CreateDirectoryW(p.c_str(), nullptr);
+    return WideToUtf8(p);
 }
 
 std::string GetDefaultReceiveDirUtf8() {

@@ -14,6 +14,7 @@ enum class MsgType : uint8_t {
     Heartbeat = 1,
     HeartbeatAck = 2,
     MachineMetaUpdate = 3,
+    LayoutSync = 4,
 
     MouseMoveRel = 10,
     MouseMoveAbs = 11,
@@ -25,9 +26,13 @@ enum class MsgType : uint8_t {
     FocusEnter = 20,
     FocusLeave = 21,
     FocusSwitch = 22,
+    LockScreen = 23,
 
     ClipText = 30,
     ClipImage = 31,
+    FileClipOffer = 32,
+    FileClipRequest = 33,
+    FileClipClear = 34,
 
     FileTransferStart = 40,
     FileEntryHeader = 41,

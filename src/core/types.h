@@ -18,6 +18,7 @@ constexpr uint16_t kDefaultTcpPort = 24801;
 constexpr size_t kFileChunkSize = 64 * 1024;
 constexpr size_t kMaxControlFrameBytes = 1 * 1024 * 1024;
 constexpr size_t kMaxDataFrameBytes = 64 * 1024 * 1024;
+constexpr uint64_t kSyncPasteMaxBytes = 100ULL * 1024 * 1024;
 
 enum class LayoutMode : uint8_t {
     Row1x4 = 0,
@@ -87,6 +88,19 @@ struct AppConfig {
     std::string receive_dir;
     bool start_minimized = false;
     bool auto_start = false;
+    uint64_t layout_version = 0;
+    bool enable_hotkeys = true;
+    bool show_focus_glow = true;
+    bool auto_mouse_sensitivity = true;
+    int mouse_sensitivity_pct = 100; // 50..200
+};
+
+struct FileClipOfferInfo {
+    uint64_t offer_id = 0;
+    uint64_t from_id = 0;
+    uint64_t total_bytes = 0;
+    uint32_t total_files = 0;
+    std::vector<std::string> root_names;
 };
 
 enum class MouseButtonKind : uint8_t {

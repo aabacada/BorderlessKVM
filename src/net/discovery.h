@@ -44,6 +44,7 @@ public:
 
     void Stop();
     void UpdateLocalScreen(const ScreenRect& screen);
+    void UpdateLocalName(const std::string& name);
     void UpdateMasterKey(const crypto::Key32& master_key);
     void SendBroadcastNow();
 

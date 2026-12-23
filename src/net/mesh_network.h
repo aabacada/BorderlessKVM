@@ -45,6 +45,7 @@ public:
     void Stop();
 
     void UpdateLocalScreen(const ScreenRect& screen);
+    void UpdateLocalName(const std::string& name);
     void UpdateManualPeers(const std::vector<std::string>& manual_peers);
 
     // Non-blocking enqueue on low-latency Control channel
@@ -115,6 +116,7 @@ private:
     std::shared_ptr<Connection> EnsureDataConnection(uint64_t peer_id);
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> stopping_{false};
     SocketHandle listen_sock_ = kInvalidSocket;
     uint16_t bound_port_ = 0;
 
@@ -133,6 +135,9 @@ private:
     std::mutex data_dial_mutex_;
     std::mutex connecting_mutex_;
     std::unordered_map<uint64_t, bool> connecting_ids_;
+
+    std::mutex maint_mutex_;
+    std::condition_variable maint_cv_;
 
     std::thread accept_thread_;
     std::thread maint_thread_;

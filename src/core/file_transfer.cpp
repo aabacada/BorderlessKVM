@@ -251,6 +251,65 @@ bool BuildTransferPlan(const std::vector<std::string>& source_paths_utf8, Transf
     return !out_plan.entries.empty();
 }
 
+namespace {
+
+bool RemoveRecursive(const std::string& path_utf8, bool remove_self) {
+#ifdef _WIN32
+    std::wstring wp = ToWide(path_utf8);
+    DWORD attr = GetFileAttributesW(wp.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        std::wstring pattern = wp;
+        if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/') pattern += L'\\';
+        pattern += L'*';
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                std::string child = JoinPath(path_utf8, ToUtf8(fd.cFileName));
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
+                    SetFileAttributesW(ToWide(child).c_str(), fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+                }
+                RemoveRecursive(child, true);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (remove_self) return RemoveDirectoryW(wp.c_str()) != FALSE;
+        return true;
+    }
+    if (attr & FILE_ATTRIBUTE_READONLY) {
+        SetFileAttributesW(wp.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+    }
+    return DeleteFileW(wp.c_str()) != FALSE;
+#else
+    struct stat st{};
+    if (lstat(path_utf8.c_str(), &st) != 0) return false;
+    if (S_ISDIR(st.st_mode)) {
+        DIR* d = opendir(path_utf8.c_str());
+        if (d) {
+            while (struct dirent* ent = readdir(d)) {
+                std::string name = ent->d_name;
+                if (name == "." || name == "..") continue;
+                RemoveRecursive(JoinPath(path_utf8, name), true);
+            }
+            closedir(d);
+        }
+        if (remove_self) return rmdir(path_utf8.c_str()) == 0;
+        return true;
+    }
+    return unlink(path_utf8.c_str()) == 0;
+#endif
+}
+
+} // namespace
+
+bool CleanupDirectoryContents(const std::string& dir_utf8) {
+    if (dir_utf8.empty()) return false;
+    if (!PathExists(dir_utf8)) return CreateDirRecursive(dir_utf8);
+    return RemoveRecursive(dir_utf8, false);
+}
+
 void FileTransferSender::Cancel(uint64_t transfer_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     cancel_flags_[transfer_id] = true;
