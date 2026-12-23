@@ -36,10 +36,16 @@ public:
     FocusMode GetFocusMode() const;
     uint64_t GetTargetId() const;
     uint64_t GetControllerId() const;
+    uint64_t GetFocusEpoch() const;
+    bool IsControlling(uint64_t target_id) const;
+    bool IsControlledBy(uint64_t controller_id) const;
 
     void EnterControllingRemote(uint64_t target_id);
     void EnterControlledByRemote(uint64_t controller_id);
+    FocusMode EnterControlledByRemoteEx(uint64_t controller_id);
     void ReturnToLocal();
+    bool ReturnToLocalIfControlling(uint64_t target_id);
+    bool ReturnToLocalIfControlledBy(uint64_t controller_id);
 
     // Returns true if peer_id was the active target/controller and focus reset to Local
     bool HandlePeerDisconnected(uint64_t peer_id);
@@ -56,6 +62,7 @@ private:
     FocusMode mode_ = FocusMode::Local;
     uint64_t target_id_ = 0;
     uint64_t controller_id_ = 0;
+    uint64_t focus_epoch_ = 0;
     std::set<uint16_t> pressed_keys_;
     ClipboardGuard clip_guard_;
 };

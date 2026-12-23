@@ -13,6 +13,7 @@ Point2D GetCursorPosPoint();
 
 void InjectMouseMoveRel(int32_t dx, int32_t dy);
 void InjectMouseMoveAbs(int32_t x, int32_t y);
+bool MoveCursorToPointSafe(int32_t x, int32_t y);
 void InjectMouseButton(MouseButtonKind button, bool is_down);
 void InjectMouseWheel(int32_t delta, bool horizontal);
 void InjectKeyEvent(uint16_t vk, uint16_t scan, bool is_up, bool is_extended);

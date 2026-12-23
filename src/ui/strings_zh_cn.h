@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.1";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.2";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";

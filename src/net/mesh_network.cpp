@@ -56,8 +56,7 @@ MeshNetwork::Connection::~Connection() {
 void MeshNetwork::Connection::Shutdown() {
     stopping.store(true);
     alive.store(false);
-    SocketHandle s = sock;
-    sock = kInvalidSocket;
+    SocketHandle s = sock.exchange(kInvalidSocket);
     if (s != kInvalidSocket) {
         CloseSocket(s);
     }
@@ -459,9 +458,10 @@ void MeshNetwork::ConnectionSendLoop(std::shared_ptr<Connection> conn) {
         bool ok = false;
         {
             std::lock_guard<std::mutex> slock(conn->send_mutex);
-            if (!conn->alive.load() || conn->sock == kInvalidSocket) break;
+            SocketHandle s = conn->sock.load();
+            if (!conn->alive.load() || s == kInvalidSocket) break;
             if (conn->channel.Seal(frame.type, frame.body.data(), frame.body.size(), sealed, kMaxControlFrameBytes)) {
-                ok = SendAll(conn->sock, sealed.data(), sealed.size(), &conn->stopping);
+                ok = SendAll(s, sealed.data(), sealed.size(), &conn->stopping);
             }
         }
         if (!ok) {
@@ -482,7 +482,8 @@ void MeshNetwork::ConnectionRecvLoop(std::shared_ptr<Connection> conn) {
     const int recv_timeout_ms = (conn->channel_type == ChannelType::Control) ? 7500 : 0;
 
     while (running_.load() && conn->alive.load()) {
-        if (!RecvRawPacket(conn->sock, raw, max_bytes + 32, recv_timeout_ms, &conn->stopping)) {
+        SocketHandle s = conn->sock.load();
+        if (s == kInvalidSocket || !RecvRawPacket(s, raw, max_bytes + 32, recv_timeout_ms, &conn->stopping)) {
             break;
         }
 
@@ -615,9 +616,10 @@ bool MeshNetwork::SendData(uint64_t peer_id, MsgType type, const uint8_t* body, 
 
     std::vector<uint8_t> sealed;
     std::lock_guard<std::mutex> slock(conn->send_mutex);
-    if (!conn->alive.load() || conn->sock == kInvalidSocket) return false;
+    SocketHandle s = conn->sock.load();
+    if (!conn->alive.load() || s == kInvalidSocket) return false;
     if (!conn->channel.Seal(type, body, len, sealed, kMaxDataFrameBytes)) return false;
-    if (!SendAll(conn->sock, sealed.data(), sealed.size(), &conn->stopping)) {
+    if (!SendAll(s, sealed.data(), sealed.size(), &conn->stopping)) {
         conn->Shutdown();
         return false;
     }

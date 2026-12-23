@@ -129,8 +129,8 @@ private:
     void CheckNetworkChange();
     void ExecuteHotkey(int cmd);
     void TryEnterRemoteSlot(size_t slot_idx);
-    void SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos);
-    void ReturnToLocal();
+    bool SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos);
+    void ReturnToLocal(const Point2D* explicit_restore = nullptr);
     void ReleaseRemoteAndLocalKeys();
     std::vector<MachineInfo> GetOnlineIncludingSelf();
     ScreenRect GetPeerScreen(uint64_t peer_id);
@@ -184,6 +184,7 @@ private:
     uint64_t active_remote_offer_peer_ = 0;
     std::atomic<bool> has_remote_file_offer_{false};
     std::atomic<DWORD> enter_focus_tick_{0};
+    std::atomic<uint8_t> entry_edge_{0};
 
     Point2D saved_cursor_pos_{};
     std::atomic<uint64_t> last_snap_tick_{0};
@@ -202,6 +203,13 @@ LRESULT CALLBACK WorkerHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 g_worker->SendSnapshot();
             }
             return 0;
+        case WM_DISPLAYCHANGE: {
+            ScreenRect vs = GetVirtualScreenRect();
+            g_worker->local_screen_ = vs;
+            g_worker->discovery_.UpdateLocalScreen(vs);
+            g_worker->mesh_.UpdateLocalScreen(vs);
+            return 0;
+        }
         case WM_POWERBROADCAST:
             if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
                 DWORD now = GetTickCount();
@@ -349,7 +357,7 @@ void WorkerHost::StartNetwork() {
         if (engine_.HandlePeerDisconnected(peer_id)) {
             ReleaseRemoteAndLocalKeys();
             std::lock_guard<std::mutex> lk(hook_mutex_);
-            if (active_hook_) active_hook_->EndCaptureCursor(saved_cursor_pos_);
+            if (active_hook_) active_hook_->RequestEndCapture(saved_cursor_pos_);
         }
         file_receiver_.CleanupPeer(peer_id);
         Logger::Instance().Warn("设备已断开: " + (name.empty() ? std::to_string(peer_id) : name));
@@ -562,33 +570,39 @@ void WorkerHost::ReleaseRemoteAndLocalKeys() {
     ReleaseAllModifierKeys();
 }
 
-void WorkerHost::ReturnToLocal() {
+void WorkerHost::ReturnToLocal(const Point2D* explicit_restore) {
     uint64_t prev_target = engine_.GetTargetId();
     if (prev_target != 0 && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-        mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
         mesh_.SendControl(prev_target, MsgType::ReleaseAllKeys, nullptr, 0);
+        mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
     }
     engine_.ReturnToLocal();
+    ReleaseRemoteAndLocalKeys();
+    Point2D restore = explicit_restore ? *explicit_restore : saved_cursor_pos_;
+    if (!explicit_restore && restore.x == 0 && restore.y == 0) {
+        ScreenRect vs = GetVirtualScreenRect();
+        restore = Point2D{vs.left + vs.width / 2, vs.top + vs.height / 2};
+    }
     {
         std::lock_guard<std::mutex> lk(hook_mutex_);
-        if (active_hook_) active_hook_->EndCaptureCursor(saved_cursor_pos_);
+        if (active_hook_) active_hook_->RequestEndCapture(restore);
     }
     SendSnapshot();
 }
 
-void WorkerHost::SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos) {
-    if (target_id == 0) return;
-    AppConfig c;
-    {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        c = cfg_;
-    }
+bool WorkerHost::SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos) {
+    if (target_id == 0) return false;
     saved_cursor_pos_ = GetCursorPosPoint();
     engine_.EnterControllingRemote(target_id);
 
     auto body = EncodeFocusMsg(OppositeEdge(exit_edge), norm_pos);
-    mesh_.SendControl(target_id, MsgType::FocusEnter, body.data(), body.size());
+    if (!mesh_.SendControl(target_id, MsgType::FocusEnter, body.data(), body.size())) {
+        engine_.ReturnToLocalIfControlling(target_id);
+        Logger::Instance().Warn("跨屏切换失败：目标设备控制通道不可用。");
+        return false;
+    }
     SendSnapshot();
+    return true;
 }
 
 void WorkerHost::TryEnterRemoteSlot(size_t slot_idx) {
@@ -613,12 +627,13 @@ void WorkerHost::TryEnterRemoteSlot(size_t slot_idx) {
 
     uint64_t prev_target = engine_.GetTargetId();
     if (prev_target != 0 && prev_target != target_id && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-        mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
         mesh_.SendControl(prev_target, MsgType::ReleaseAllKeys, nullptr, 0);
+        mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
     }
-    SwitchControlTo(target_id, Edge::Right, 0.5);
-    std::lock_guard<std::mutex> lk(hook_mutex_);
-    if (active_hook_) active_hook_->BeginCaptureCursor();
+    if (SwitchControlTo(target_id, Edge::Right, 0.5)) {
+        std::lock_guard<std::mutex> lk(hook_mutex_);
+        if (active_hook_) active_hook_->RequestBeginCapture();
+    }
 }
 
 void WorkerHost::ExecuteHotkey(int cmd) {
@@ -672,11 +687,16 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             uint32_t cnt = 0;
             if (!r.ReadU64(ver) || !r.ReadU8(mode_u8) || !r.ReadU32(cnt) || cnt > kMaxMachines) break;
             std::vector<uint64_t> ids;
+            bool truncated = false;
             for (uint32_t i = 0; i < cnt; ++i) {
                 uint64_t id = 0;
-                if (!r.ReadU64(id)) break;
+                if (!r.ReadU64(id)) {
+                    truncated = true;
+                    break;
+                }
                 ids.push_back(id);
             }
+            if (truncated) break;
             bool applied = false;
             {
                 std::lock_guard<std::mutex> lk(layout_mutex_);
@@ -698,10 +718,14 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             if (!DecodeFocusMsg(body, len, entry_edge, norm_pos)) break;
             local_screen_ = GetVirtualScreenRect();
             Point2D pt = MapEntryPosition(local_screen_, entry_edge, norm_pos);
-            SetCursorPos(pt.x, pt.y);
-            InjectMouseMoveAbs(pt.x, pt.y);
+            MoveCursorToPointSafe(pt.x, pt.y);
             enter_focus_tick_.store(GetTickCount());
-            engine_.EnterControlledByRemote(peer_id);
+            entry_edge_.store(static_cast<uint8_t>(entry_edge));
+            FocusMode prev = engine_.EnterControlledByRemoteEx(peer_id);
+            if (prev == FocusMode::ControllingRemote) {
+                std::lock_guard<std::mutex> lk(hook_mutex_);
+                if (active_hook_) active_hook_->RequestCancelCapture();
+            }
             if (c.show_focus_glow && !on_secure_desktop_.load()) {
                 ipc_.Send(IpcType::FocusGlow, nullptr, 0);
             }
@@ -709,14 +733,14 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::FocusLeave: {
-            if (engine_.GetControllerId() == peer_id) {
-                engine_.ReturnToLocal();
+            if (engine_.ReturnToLocalIfControlledBy(peer_id)) {
                 ReleaseRemoteAndLocalKeys();
                 SendSnapshot();
             }
             break;
         }
         case MsgType::FocusSwitch: {
+            if (!engine_.IsControlling(peer_id)) break;
             Edge exit_edge = Edge::Left;
             double norm_pos = 0.5;
             if (!DecodeFocusMsg(body, len, exit_edge, norm_pos)) break;
@@ -725,61 +749,73 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 std::lock_guard<std::mutex> lk(layout_mutex_);
                 next_id = layout_.FindNeighbor(peer_id, exit_edge, GetOnlineIncludingSelf());
             }
+            local_screen_ = GetVirtualScreenRect();
+            Point2D restore = MapEntryPosition(local_screen_, OppositeEdge(exit_edge), norm_pos);
             if (next_id && *next_id == c.machine_id) {
-                ReturnToLocal();
+                ReturnToLocal(&restore);
             } else if (next_id && *next_id != peer_id) {
                 mesh_.SendControl(peer_id, MsgType::ReleaseAllKeys, nullptr, 0);
                 mesh_.SendControl(peer_id, MsgType::FocusLeave, nullptr, 0);
                 engine_.EnterControllingRemote(*next_id);
                 auto fe = EncodeFocusMsg(OppositeEdge(exit_edge), norm_pos);
-                mesh_.SendControl(*next_id, MsgType::FocusEnter, fe.data(), fe.size());
-                SendSnapshot();
+                if (!mesh_.SendControl(*next_id, MsgType::FocusEnter, fe.data(), fe.size())) {
+                    ReturnToLocal(&restore);
+                } else {
+                    SendSnapshot();
+                }
+            } else {
+                ReturnToLocal(&restore);
             }
             break;
         }
         case MsgType::MouseMoveRel: {
-            if (engine_.GetFocusMode() != FocusMode::ControlledByRemote || engine_.GetControllerId() != peer_id) break;
+            if (!engine_.IsControlledBy(peer_id)) break;
             ByteReader r(body, len);
             int32_t dx = 0, dy = 0;
             if (!r.ReadI32(dx) || !r.ReadI32(dy)) break;
 
+            ScreenRect local_sr = GetVirtualScreenRect();
+            local_screen_ = local_sr;
+
             // Drop anomalous single-frame warp spikes right after entering ControlledByRemote
             DWORD since_enter = GetTickCount() - enter_focus_tick_.load();
-            if (since_enter < 120 &&
-                (std::abs(dx) > local_screen_.width / 4 || std::abs(dy) > local_screen_.height / 4)) {
+            if (since_enter < 150 &&
+                (std::abs(dx) > local_sr.width / 4 || std::abs(dy) > local_sr.height / 4)) {
                 break;
             }
 
             ScreenRect ctrl_sr = GetPeerScreen(peer_id);
-            ApplyMouseSensitivity(dx, dy, ctrl_sr, local_screen_, c.auto_mouse_sensitivity, c.mouse_sensitivity_pct);
+            ApplyMouseSensitivity(dx, dy, ctrl_sr, local_sr, c.auto_mouse_sensitivity, c.mouse_sensitivity_pct);
 
             POINT cur{};
-            GetCursorPos(&cur);
-            EdgeCrossing ec;
-            {
-                std::lock_guard<std::mutex> lk(layout_mutex_);
-                ec = CheckEdgeCrossing(local_screen_, cur.x, cur.y, dx, dy, c.avoid_corners, c.corner_deadzone_px);
-            }
-            if (ec.edge != Edge::None) {
-                std::optional<uint64_t> neighbor;
-                {
-                    std::lock_guard<std::mutex> lk(layout_mutex_);
-                    neighbor = layout_.FindNeighbor(c.machine_id, ec.edge, GetOnlineIncludingSelf());
-                }
-                if (neighbor.has_value()) {
-                    auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
-                    mesh_.SendControl(peer_id, MsgType::FocusSwitch, fs.data(), fs.size());
-                    engine_.ReturnToLocal();
-                    ReleaseRemoteAndLocalKeys();
-                    SendSnapshot();
-                    break;
+            if (GetCursorPos(&cur)) {
+                EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy, c.avoid_corners, c.corner_deadzone_px);
+                if (ec.edge != Edge::None) {
+                    Edge ent = static_cast<Edge>(entry_edge_.load());
+                    if (since_enter < 120 && ec.edge == ent) {
+                        break;
+                    }
+                    std::optional<uint64_t> neighbor;
+                    {
+                        std::lock_guard<std::mutex> lk(layout_mutex_);
+                        neighbor = layout_.FindNeighbor(c.machine_id, ec.edge, GetOnlineIncludingSelf());
+                    }
+                    if (neighbor.has_value()) {
+                        auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
+                        if (mesh_.SendControl(peer_id, MsgType::FocusSwitch, fs.data(), fs.size())) {
+                            engine_.ReturnToLocalIfControlledBy(peer_id);
+                            ReleaseRemoteAndLocalKeys();
+                            SendSnapshot();
+                            break;
+                        }
+                    }
                 }
             }
             InjectMouseMoveRel(dx, dy);
             break;
         }
         case MsgType::MouseButton: {
-            if (engine_.GetFocusMode() != FocusMode::ControlledByRemote || engine_.GetControllerId() != peer_id) break;
+            if (!engine_.IsControlledBy(peer_id)) break;
             ByteReader r(body, len);
             uint8_t btn = 0, down = 0;
             if (!r.ReadU8(btn) || !r.ReadU8(down)) break;
@@ -787,7 +823,7 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::MouseWheel: {
-            if (engine_.GetFocusMode() != FocusMode::ControlledByRemote || engine_.GetControllerId() != peer_id) break;
+            if (!engine_.IsControlledBy(peer_id)) break;
             ByteReader r(body, len);
             int32_t delta = 0;
             uint8_t horiz = 0;
@@ -796,7 +832,7 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::KeyEvent: {
-            if (engine_.GetFocusMode() != FocusMode::ControlledByRemote || engine_.GetControllerId() != peer_id) break;
+            if (!engine_.IsControlledBy(peer_id)) break;
             ByteReader r(body, len);
             uint16_t vk = 0, scan = 0;
             uint8_t is_up = 0, is_ext = 0;
@@ -807,7 +843,9 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::ReleaseAllKeys: {
-            ReleaseRemoteAndLocalKeys();
+            if (engine_.IsControlledBy(peer_id)) {
+                ReleaseRemoteAndLocalKeys();
+            }
             break;
         }
         case MsgType::ClipText: {
@@ -1171,6 +1209,7 @@ void WorkerHost::SwitchHookDesktop(const std::string& desktop_name) {
 }
 
 void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<bool>* stop_flag, std::atomic<DWORD>* out_tid) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     out_tid->store(GetCurrentThreadId());
 
     HDESK desk = OpenDesktopW(Utf8ToWide(desktop_name).c_str(), 0, FALSE,
@@ -1224,8 +1263,7 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
             w.WriteU64(*neighbor);
             ipc_.Send(IpcType::EdgeDragDetected, w.Data().data(), w.Data().size());
         }
-        SwitchControlTo(*neighbor, edge, norm_pos);
-        return true;
+        return SwitchControlTo(*neighbor, edge, norm_pos);
     };
     cb.on_remote_mouse_rel = [this](int32_t dx, int32_t dy) {
         uint64_t target = engine_.GetTargetId();
@@ -1273,7 +1311,13 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
         return true;
     };
 
-    hook.Start(hinst_, cb);
+    if (!hook.Start(hinst_, cb)) {
+        Logger::Instance().Warn("安装全局键鼠钩子失败 (desktop=" + desktop_name +
+                                ", mouse_err=" + std::to_string(hook.LastMouseHookError()) +
+                                ", kbd_err=" + std::to_string(hook.LastKbdHookError()) + ")");
+    } else if (!hook.IsRawInputRegistered()) {
+        Logger::Instance().Warn("Raw Input 注册失败 (desktop=" + desktop_name + ")，已启用边缘推挤兜底检测。");
+    }
     {
         std::lock_guard<std::mutex> lk(hook_mutex_);
         active_hook_ = &hook;

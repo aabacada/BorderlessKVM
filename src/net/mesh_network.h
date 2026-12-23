@@ -78,7 +78,7 @@ private:
     struct Connection {
         std::atomic<bool> alive{true};
         std::atomic<bool> stopping{false};
-        SocketHandle sock = kInvalidSocket;
+        std::atomic<SocketHandle> sock{kInvalidSocket};
         ChannelType channel_type = ChannelType::Control;
         uint64_t peer_id = 0;
         std::string peer_ip;

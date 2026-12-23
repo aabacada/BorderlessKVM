@@ -35,20 +35,43 @@ uint64_t PeerEngine::GetControllerId() const {
     return controller_id_;
 }
 
+uint64_t PeerEngine::GetFocusEpoch() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return focus_epoch_;
+}
+
+bool PeerEngine::IsControlling(uint64_t target_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mode_ == FocusMode::ControllingRemote && target_id_ == target_id;
+}
+
+bool PeerEngine::IsControlledBy(uint64_t controller_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mode_ == FocusMode::ControlledByRemote && controller_id_ == controller_id;
+}
+
 void PeerEngine::EnterControllingRemote(uint64_t target_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     mode_ = FocusMode::ControllingRemote;
     target_id_ = target_id;
     controller_id_ = 0;
+    ++focus_epoch_;
     pressed_keys_.clear();
 }
 
 void PeerEngine::EnterControlledByRemote(uint64_t controller_id) {
+    EnterControlledByRemoteEx(controller_id);
+}
+
+FocusMode PeerEngine::EnterControlledByRemoteEx(uint64_t controller_id) {
     std::lock_guard<std::mutex> lock(mutex_);
+    FocusMode prev = mode_;
     mode_ = FocusMode::ControlledByRemote;
     controller_id_ = controller_id;
     target_id_ = 0;
+    ++focus_epoch_;
     pressed_keys_.clear();
+    return prev;
 }
 
 void PeerEngine::ReturnToLocal() {
@@ -56,7 +79,34 @@ void PeerEngine::ReturnToLocal() {
     mode_ = FocusMode::Local;
     target_id_ = 0;
     controller_id_ = 0;
+    ++focus_epoch_;
     pressed_keys_.clear();
+}
+
+bool PeerEngine::ReturnToLocalIfControlling(uint64_t target_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (mode_ != FocusMode::ControllingRemote || target_id_ != target_id) {
+        return false;
+    }
+    mode_ = FocusMode::Local;
+    target_id_ = 0;
+    controller_id_ = 0;
+    ++focus_epoch_;
+    pressed_keys_.clear();
+    return true;
+}
+
+bool PeerEngine::ReturnToLocalIfControlledBy(uint64_t controller_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (mode_ != FocusMode::ControlledByRemote || controller_id_ != controller_id) {
+        return false;
+    }
+    mode_ = FocusMode::Local;
+    target_id_ = 0;
+    controller_id_ = 0;
+    ++focus_epoch_;
+    pressed_keys_.clear();
+    return true;
 }
 
 bool PeerEngine::HandlePeerDisconnected(uint64_t peer_id) {
@@ -66,6 +116,7 @@ bool PeerEngine::HandlePeerDisconnected(uint64_t peer_id) {
         mode_ = FocusMode::Local;
         target_id_ = 0;
         controller_id_ = 0;
+        ++focus_epoch_;
         pressed_keys_.clear();
         return true;
     }

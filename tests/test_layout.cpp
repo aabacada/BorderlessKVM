@@ -1,4 +1,5 @@
 #include "core/layout.h"
+#include "core/peer_engine.h"
 #include "test_harness.h"
 
 #include <cmath>
@@ -80,6 +81,35 @@ bool TestLayout() {
     CHECK(!lm2.ApplyRemoteLayout(1, LayoutMode::Row1x4, {100, 200, 300}));
     CHECK(!lm2.ApplyRemoteLayout(2, LayoutMode::Row1x4, {100, 200, 300}));
     CHECK_EQ(lm2.Order()[0], 200u);
+
+    // 9. PeerEngine peer-checked transitions, collision return value, and epoch tracking
+    PeerEngine pe;
+    CHECK_EQ(pe.GetFocusEpoch(), 0u);
+    pe.EnterControllingRemote(10);
+    CHECK(pe.IsControlling(10));
+    CHECK(!pe.IsControlling(20));
+    CHECK(!pe.IsControlledBy(10));
+    CHECK_EQ(pe.GetFocusEpoch(), 1u);
+
+    // Wrong peer must not clear ControllingRemote(10)
+    CHECK(!pe.ReturnToLocalIfControlling(20));
+    CHECK(pe.IsControlling(10));
+    CHECK(!pe.ReturnToLocalIfControlledBy(10));
+    CHECK(pe.IsControlling(10));
+
+    // Simultaneous FocusEnter collision reports previous ControllingRemote state
+    FocusMode prev = pe.EnterControlledByRemoteEx(20);
+    CHECK_EQ(static_cast<int>(prev), static_cast<int>(FocusMode::ControllingRemote));
+    CHECK(pe.IsControlledBy(20));
+    CHECK(!pe.IsControlling(10));
+    CHECK_EQ(pe.GetFocusEpoch(), 2u);
+
+    // Wrong peer must not clear ControlledByRemote(20)
+    CHECK(!pe.ReturnToLocalIfControlledBy(10));
+    CHECK(pe.IsControlledBy(20));
+    CHECK(pe.ReturnToLocalIfControlledBy(20));
+    CHECK_EQ(static_cast<int>(pe.GetFocusMode()), static_cast<int>(FocusMode::Local));
+    CHECK_EQ(pe.GetFocusEpoch(), 3u);
 
     return true;
 }

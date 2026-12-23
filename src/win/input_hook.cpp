@@ -23,6 +23,10 @@ HCURSOR CreateBlankCursor() {
 const wchar_t* kCatcherClass = L"BorderlessKVMCursorCatcher";
 const wchar_t* kRawInputClass = L"BorderlessKVMRawInputWnd";
 
+constexpr UINT WM_BKVM_HOOK_BEGIN = WM_APP + 50;
+constexpr UINT WM_BKVM_HOOK_END = WM_APP + 51;
+constexpr UINT WM_BKVM_HOOK_CANCEL = WM_APP + 52;
+
 } // namespace
 
 InputHook::~InputHook() {
@@ -41,22 +45,48 @@ LRESULT CALLBACK InputHook::CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 }
 
 LRESULT CALLBACK InputHook::RawInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_INPUT && s_instance_) {
-        UINT size = 0;
-        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 &&
-            size > 0 && size <= 1024) {
-            uint8_t buf[1024];
-            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == size) {
-                auto* ri = reinterpret_cast<RAWINPUT*>(buf);
-                if (ri->header.dwType == RIM_TYPEMOUSE) {
-                    const RAWMOUSE& rm = ri->data.mouse;
-                    if ((rm.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (rm.lLastX != 0 || rm.lLastY != 0)) {
-                        s_instance_->HandleRawMouse(rm.lLastX, rm.lLastY);
+    if (s_instance_) {
+        if (msg == WM_INPUT) {
+            UINT size = 0;
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 &&
+                size > 0 && size <= 1024) {
+                uint8_t buf[1024];
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == size) {
+                    auto* ri = reinterpret_cast<RAWINPUT*>(buf);
+                    if (ri->header.dwType == RIM_TYPEMOUSE) {
+                        const RAWMOUSE& rm = ri->data.mouse;
+                        if ((rm.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (rm.lLastX != 0 || rm.lLastY != 0)) {
+                            s_instance_->HandleRawMouse(rm.lLastX, rm.lLastY);
+                        }
                     }
                 }
             }
+            // Per Win32 docs, DefWindowProc must be called for WM_INPUT cleanup.
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
-        return 0;
+        if (msg == WM_BKVM_HOOK_BEGIN) {
+            uint64_t gen = static_cast<uint64_t>(static_cast<uint32_t>(wParam)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(lParam)) << 32);
+            s_instance_->BeginCaptureImpl(gen, true);
+            return 0;
+        }
+        if (msg == WM_BKVM_HOOK_END) {
+            uint64_t gen = static_cast<uint64_t>(static_cast<uint32_t>(wParam)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(lParam)) << 32);
+            Point2D pos{};
+            {
+                std::lock_guard<std::mutex> lk(s_instance_->pending_mutex_);
+                pos = s_instance_->pending_restore_pos_;
+            }
+            s_instance_->EndCaptureImpl(pos, gen, true);
+            return 0;
+        }
+        if (msg == WM_BKVM_HOOK_CANCEL) {
+            uint64_t gen = static_cast<uint64_t>(static_cast<uint32_t>(wParam)) |
+                           (static_cast<uint64_t>(static_cast<uint32_t>(lParam)) << 32);
+            s_instance_->CancelCaptureImpl(gen, true);
+            return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -96,7 +126,7 @@ void InputHook::DestroyCatcherWindow() {
 }
 
 void InputHook::CreateRawInputWindow(HINSTANCE hinst) {
-    if (raw_hwnd_) return;
+    if (raw_hwnd_.load()) return;
     raw_input_ok_ = false;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -106,50 +136,58 @@ void InputHook::CreateRawInputWindow(HINSTANCE hinst) {
     RegisterClassExW(&wc);
 
     // Use a hidden WS_POPUP tool window instead of HWND_MESSAGE for better Windows 7 WM_INPUT delivery.
-    raw_hwnd_ = CreateWindowExW(
+    HWND rw = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         kRawInputClass, L"",
         WS_POPUP,
         0, 0, 0, 0,
         nullptr, nullptr, hinst, nullptr);
-    if (raw_hwnd_) {
+    raw_hwnd_.store(rw);
+    if (rw) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = 0x01; // Generic Desktop
         rid.usUsage = 0x02;     // Mouse
         rid.dwFlags = RIDEV_INPUTSINK;
-        rid.hwndTarget = raw_hwnd_;
+        rid.hwndTarget = rw;
         raw_input_ok_ = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
     }
 }
 
 void InputHook::DestroyRawInputWindow() {
     raw_input_ok_ = false;
-    if (raw_hwnd_) {
+    HWND rw = raw_hwnd_.exchange(nullptr);
+    if (rw) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = 0x01;
         rid.usUsage = 0x02;
         rid.dwFlags = RIDEV_REMOVE;
         rid.hwndTarget = nullptr;
         RegisterRawInputDevices(&rid, 1, sizeof(rid));
-        DestroyWindow(raw_hwnd_);
-        raw_hwnd_ = nullptr;
+        DestroyWindow(rw);
     }
 }
 
 bool InputHook::Start(HINSTANCE hinst, HookCallbacks callbacks) {
     Stop();
     cb_ = std::move(callbacks);
+    last_mouse_hook_error_ = 0;
+    last_kbd_hook_error_ = 0;
     s_instance_ = this;
     CreateCatcherWindow(hinst);
     CreateRawInputWindow(hinst);
 
     mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, hinst, 0);
+    if (!mouse_hook_) last_mouse_hook_error_ = GetLastError();
     kbd_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, hinst, 0);
+    if (!kbd_hook_) last_kbd_hook_error_ = GetLastError();
     return mouse_hook_ != nullptr && kbd_hook_ != nullptr;
 }
 
 void InputHook::Stop() {
     capturing_ = false;
+    capture_pending_ = false;
+    anchor_set_ok_ = false;
+    capture_gen_.fetch_add(1);
     if (mouse_hook_) {
         UnhookWindowsHookEx(mouse_hook_);
         mouse_hook_ = nullptr;
@@ -178,11 +216,112 @@ bool InputHook::InCooldown() const {
     return static_cast<LONG>(until - now) > 0;
 }
 
+bool InputHook::IsLeftButtonReallyDown() {
+    if (!left_btn_down_) return false;
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+        left_btn_down_ = false;
+        return false;
+    }
+    return true;
+}
+
+void InputHook::RequestBeginCapture() {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    last_bump_edge_ = Edge::None;
+    bump_count_ = 0;
+    capture_start_tick_.store(GetTickCount());
+    capture_pending_ = true;
+    anchor_set_ok_ = false;
+    capturing_ = true;
+
+    HWND rw = raw_hwnd_.load();
+    if (!rw || !PostMessageW(rw, WM_BKVM_HOOK_BEGIN,
+                             static_cast<WPARAM>(gen & 0xFFFFFFFFull),
+                             static_cast<LPARAM>((gen >> 32) & 0xFFFFFFFFull))) {
+        capture_pending_ = false;
+        capturing_ = false;
+    }
+}
+
+void InputHook::RequestEndCapture(const Point2D& restore_pos) {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    {
+        std::lock_guard<std::mutex> lk(pending_mutex_);
+        pending_restore_pos_ = restore_pos;
+    }
+    capture_pending_ = false;
+    anchor_set_ok_ = false;
+    capturing_ = false;
+    MarkLocalCooldown(200);
+
+    HWND rw = raw_hwnd_.load();
+    if (rw) {
+        PostMessageW(rw, WM_BKVM_HOOK_END,
+                     static_cast<WPARAM>(gen & 0xFFFFFFFFull),
+                     static_cast<LPARAM>((gen >> 32) & 0xFFFFFFFFull));
+    }
+}
+
+void InputHook::RequestCancelCapture() {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    capture_pending_ = false;
+    anchor_set_ok_ = false;
+    capturing_ = false;
+    last_bump_edge_ = Edge::None;
+    bump_count_ = 0;
+
+    HWND rw = raw_hwnd_.load();
+    if (rw) {
+        PostMessageW(rw, WM_BKVM_HOOK_CANCEL,
+                     static_cast<WPARAM>(gen & 0xFFFFFFFFull),
+                     static_cast<LPARAM>((gen >> 32) & 0xFFFFFFFFull));
+    }
+}
+
 void InputHook::BeginCaptureCursor() {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    BeginCaptureImpl(gen, false);
+}
+
+void InputHook::EndCaptureCursor(const Point2D& restore_pos) {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    EndCaptureImpl(restore_pos, gen, false);
+}
+
+void InputHook::CancelCaptureCursor() {
+    uint64_t gen = capture_gen_.fetch_add(1) + 1;
+    CancelCaptureImpl(gen, false);
+}
+
+void InputHook::BeginCaptureImpl(uint64_t expected_gen, bool check_gen) {
+    if (check_gen && expected_gen != capture_gen_.load()) return;
+    if (cb_.is_controlling_remote && !cb_.is_controlling_remote()) {
+        capturing_ = false;
+        capture_pending_ = false;
+        anchor_set_ok_ = false;
+        if (catcher_hwnd_) ShowWindow(catcher_hwnd_, SW_HIDE);
+        return;
+    }
+
     int cx = GetSystemMetrics(SM_CXSCREEN) / 2;
     int cy = GetSystemMetrics(SM_CYSCREEN) / 2;
-    anchor_x_ = cx;
-    anchor_y_ = cy;
+    ScreenRect vs = GetVirtualScreenRect();
+
+    BOOL moved = SetCursorPos(cx, cy);
+    POINT actual{};
+    bool got_pos = (GetCursorPos(&actual) != FALSE);
+    if (!got_pos) {
+        actual.x = cx;
+        actual.y = cy;
+    }
+
+    anchor_x_ = actual.x;
+    anchor_y_ = actual.y;
+    bool inside_safe = vs.valid() &&
+        actual.x >= vs.left + 10 && actual.x <= vs.right() - 11 &&
+        actual.y >= vs.top + 10 && actual.y <= vs.bottom() - 11;
+    anchor_set_ok_.store(moved != FALSE && inside_safe);
+
     last_bump_edge_ = Edge::None;
     bump_count_ = 0;
     capture_start_tick_.store(GetTickCount());
@@ -190,39 +329,75 @@ void InputHook::BeginCaptureCursor() {
     capturing_ = true;
 
     if (catcher_hwnd_) {
-        SetWindowPos(catcher_hwnd_, HWND_TOPMOST, cx - 32, cy - 32, 64, 64,
+        SetWindowPos(catcher_hwnd_, HWND_TOPMOST,
+                     anchor_x_ - 32, anchor_y_ - 32, 64, 64,
                      SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
-    SetCursorPos(cx, cy);
+    capture_pending_ = false;
 }
 
-void InputHook::EndCaptureCursor(const Point2D& restore_pos) {
+void InputHook::EndCaptureImpl(const Point2D& restore_pos, uint64_t expected_gen, bool check_gen) {
+    if (check_gen && expected_gen != capture_gen_.load()) return;
+    if (cb_.is_controlling_remote && cb_.is_controlling_remote()) return;
+
     capturing_ = false;
+    capture_pending_ = false;
+    anchor_set_ok_ = false;
     suppress_next_warp_ = false;
     if (catcher_hwnd_) {
         ShowWindow(catcher_hwnd_, SW_HIDE);
     }
-    SetCursorPos(restore_pos.x, restore_pos.y);
-    MarkLocalCooldown(150);
+    MoveCursorToPointSafe(restore_pos.x, restore_pos.y);
+    MarkLocalCooldown(200);
+}
+
+void InputHook::CancelCaptureImpl(uint64_t expected_gen, bool check_gen) {
+    if (check_gen && expected_gen != capture_gen_.load()) return;
+    if (cb_.is_controlling_remote && cb_.is_controlling_remote()) return;
+
+    capturing_ = false;
+    capture_pending_ = false;
+    anchor_set_ok_ = false;
+    suppress_next_warp_ = false;
+    if (catcher_hwnd_) {
+        ShowWindow(catcher_hwnd_, SW_HIDE);
+    }
+    last_bump_edge_ = Edge::None;
+    bump_count_ = 0;
 }
 
 void InputHook::HandleRawMouse(int32_t dx, int32_t dy) {
-    if (capturing_.load()) return;
+    if (capturing_.load()) {
+        // Self-heal if focus state left ControllingRemote without ending capture.
+        if (cb_.is_controlling_remote && !cb_.is_controlling_remote()) {
+            CancelCaptureImpl(capture_gen_.load(), false);
+            return;
+        }
+        // Fallback: if SetCursorPos was blocked (e.g., UIPI/ClipCursor on Win7),
+        // forward raw WM_INPUT relative deltas directly while MouseProc blocks local motion.
+        if (!capture_pending_.load() && !anchor_set_ok_.load()) {
+            if (cb_.on_remote_mouse_rel) {
+                cb_.on_remote_mouse_rel(dx, dy);
+            }
+        }
+        return;
+    }
+
     if (InCooldown()) return;
     if (!cb_.is_sharing_enabled || !cb_.is_sharing_enabled()) return;
     if (cb_.is_controlling_remote && cb_.is_controlling_remote()) return;
     if (cb_.is_controlled_by_remote && cb_.is_controlled_by_remote()) return;
 
     POINT cur{};
-    GetCursorPos(&cur);
+    if (!GetCursorPos(&cur)) return;
     ScreenRect vs = GetVirtualScreenRect();
     bool avoid = cb_.is_avoid_corners ? cb_.is_avoid_corners() : true;
     int dz = cb_.get_corner_deadzone ? cb_.get_corner_deadzone() : 48;
 
     EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
     if (ec.edge != Edge::None && cb_.on_local_edge_cross) {
-        if (cb_.on_local_edge_cross(ec.edge, ec.norm_pos, left_btn_down_)) {
-            BeginCaptureCursor();
+        if (cb_.on_local_edge_cross(ec.edge, ec.norm_pos, IsLeftButtonReallyDown())) {
+            RequestBeginCapture();
         }
     }
 }
@@ -243,11 +418,24 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
     if (wParam == WM_LBUTTONDOWN) self->left_btn_down_ = true;
     else if (wParam == WM_LBUTTONUP) self->left_btn_down_ = false;
 
-    const bool controlling = self->capturing_.load() && self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
+    const bool is_controlling = self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
+    if (self->capturing_.load() && !is_controlling) {
+        // Self-heal stale capture without blocking inside WH_MOUSE_LL.
+        self->RequestCancelCapture();
+    }
+
+    const bool controlling = self->capturing_.load() && is_controlling;
 
     if (controlling) {
         switch (wParam) {
             case WM_MOUSEMOVE: {
+                if (self->capture_pending_.load()) {
+                    return 1;
+                }
+                if (!self->anchor_set_ok_.load()) {
+                    // Raw Input fallback handles relative motion when SetCursorPos cannot anchor.
+                    return 1;
+                }
                 // 1) Ignore exact echo of SetCursorPos(anchor_x_, anchor_y_)
                 if (ms->pt.x == self->anchor_x_ && ms->pt.y == self->anchor_y_) {
                     self->suppress_next_warp_ = false;
@@ -255,10 +443,10 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
                 int32_t dx = ms->pt.x - self->anchor_x_;
                 int32_t dy = ms->pt.y - self->anchor_y_;
-                // 2) Within the first 120ms after capture starts, drop stale pre-warp edge coordinates
-                //    (which previously produced dx = ±width/2 and jumped the remote cursor to screen center!)
+                // 2) Within the first 150ms after capture starts, drop stale pre-warp edge coordinates
+                //    (which previously produced dx = +-width/2 and jumped the remote cursor to screen center!)
                 DWORD elapsed = GetTickCount() - self->capture_start_tick_.load();
-                if (elapsed < 120 && (std::abs(dx) > 160 || std::abs(dy) > 160)) {
+                if (elapsed < 150 && (std::abs(dx) > 160 || std::abs(dy) > 160)) {
                     self->suppress_next_warp_ = false;
                     return 1;
                 }
@@ -320,7 +508,9 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         self->cb_.is_sharing_enabled && self->cb_.is_sharing_enabled() &&
         !(self->cb_.is_controlled_by_remote && self->cb_.is_controlled_by_remote())) {
         POINT cur{};
-        GetCursorPos(&cur);
+        if (!GetCursorPos(&cur)) {
+            return CallNextHookEx(nullptr, code, wParam, lParam);
+        }
         ScreenRect vs = GetVirtualScreenRect();
         int32_t dx = ms->pt.x - cur.x;
         int32_t dy = ms->pt.y - cur.y;
@@ -329,29 +519,30 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
 
         EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
 
-        // Consecutive edge-bump fallback for Win7 drivers that clamp ms->pt AND drop WM_INPUT
+        // Consecutive edge-bump fallback for Win7 drivers that clamp ms->pt AND drop/delay WM_INPUT.
+        // Require perpendicular motion <= 2px so sliding along a scrollbar doesn't trigger a false cross.
         if (ec.edge == Edge::None) {
             Edge wall = Edge::None;
             int32_t push_dx = 0, push_dy = 0;
-            if (cur.x <= vs.left && ms->pt.x <= vs.left) {
+            if (cur.x <= vs.left && ms->pt.x <= vs.left && std::abs(dy) <= 2) {
                 wall = Edge::Left; push_dx = -1;
-            } else if (cur.x >= vs.right() - 1 && ms->pt.x >= vs.right() - 1) {
+            } else if (cur.x >= vs.right() - 1 && ms->pt.x >= vs.right() - 1 && std::abs(dy) <= 2) {
                 wall = Edge::Right; push_dx = 1;
-            } else if (cur.y <= vs.top && ms->pt.y <= vs.top) {
+            } else if (cur.y <= vs.top && ms->pt.y <= vs.top && std::abs(dx) <= 2) {
                 wall = Edge::Top; push_dy = -1;
-            } else if (cur.y >= vs.bottom() - 1 && ms->pt.y >= vs.bottom() - 1) {
+            } else if (cur.y >= vs.bottom() - 1 && ms->pt.y >= vs.bottom() - 1 && std::abs(dx) <= 2) {
                 wall = Edge::Bottom; push_dy = 1;
             }
             if (wall != Edge::None) {
                 DWORD now = GetTickCount();
-                if (wall == self->last_bump_edge_ && (now - self->last_bump_tick_) <= 180) {
+                if (wall == self->last_bump_edge_ && (now - self->last_bump_tick_) <= 250) {
                     self->bump_count_ += 1;
                 } else {
                     self->last_bump_edge_ = wall;
                     self->bump_count_ = 1;
                 }
                 self->last_bump_tick_ = now;
-                if (self->bump_count_ >= 3) {
+                if (self->bump_count_ >= 2) {
                     ec = CheckEdgeCrossing(vs, cur.x, cur.y, push_dx, push_dy, avoid, dz);
                     self->bump_count_ = 0;
                 }
@@ -365,8 +556,8 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         }
 
         if (ec.edge != Edge::None && self->cb_.on_local_edge_cross) {
-            if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos, self->left_btn_down_)) {
-                self->BeginCaptureCursor();
+            if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos, self->IsLeftButtonReallyDown())) {
+                self->RequestBeginCapture();
                 return 1;
             }
         }

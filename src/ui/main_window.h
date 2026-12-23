@@ -76,6 +76,11 @@ private:
     void ApplySecurityKeyAsync(const std::string& new_key);
     void BroadcastLayoutSync(uint64_t target_peer_id = 0);
 
+    // Standalone dedicated low-level input hook thread (isolates WH_MOUSE_LL from UI stalls)
+    void StartHookThread();
+    void StopHookThread();
+    void HookThreadMain(std::atomic<bool>* stop_flag, std::atomic<DWORD>* out_tid);
+
     // Core message & input dispatch (standalone)
     void HandleNetworkMessage(uint64_t peer_id, ChannelType ch, MsgType type, const uint8_t* body, size_t len);
     bool HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_dragging);
@@ -183,6 +188,16 @@ private:
     FileTransferSender file_sender_;
     FileTransferReceiver file_receiver_;
     win::InputHook hook_;
+    std::thread hook_thread_;
+    std::atomic<bool>* hook_stop_ = nullptr;
+    std::atomic<DWORD> hook_tid_{0};
+    std::mutex hook_init_mutex_;
+    std::condition_variable hook_init_cv_;
+    bool hook_init_done_ = false;
+    bool hook_init_ok_ = false;
+    bool hook_raw_ok_ = false;
+    DWORD hook_mouse_err_ = 0;
+    DWORD hook_kbd_err_ = 0;
     win::ClipboardMonitor clipboard_;
 
     // Optional service IPC mode
@@ -234,6 +249,7 @@ private:
     std::atomic<bool> pull_in_progress_{false};
     HWND pull_target_hwnd_ = nullptr;
     std::atomic<DWORD> enter_focus_tick_{0};
+    std::atomic<uint8_t> entry_edge_{0};
 
     // Background file-send threads
     std::mutex send_threads_mutex_;

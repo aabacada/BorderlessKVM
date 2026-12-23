@@ -1,6 +1,7 @@
 #include "win/input_inject.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace bkvm {
 namespace win {
@@ -59,6 +60,26 @@ void InjectMouseMoveAbs(int32_t x, int32_t y) {
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     in.mi.dwExtraInfo = kBkvmExtraInfo;
     SendInput(1, &in, sizeof(in));
+}
+
+bool MoveCursorToPointSafe(int32_t x, int32_t y) {
+    ScreenRect vs = GetVirtualScreenRect();
+    if (vs.valid()) {
+        x = std::clamp(x, vs.left, vs.right() - 1);
+        y = std::clamp(y, vs.top, vs.bottom() - 1);
+    }
+    BOOL ok = SetCursorPos(x, y);
+    POINT actual{};
+    if (ok && GetCursorPos(&actual) &&
+        std::abs(actual.x - x) <= 2 && std::abs(actual.y - y) <= 2) {
+        return true;
+    }
+    InjectMouseMoveAbs(x, y);
+    if (GetCursorPos(&actual) &&
+        std::abs(actual.x - x) <= 4 && std::abs(actual.y - y) <= 4) {
+        return true;
+    }
+    return ok != FALSE;
 }
 
 void InjectMouseButton(MouseButtonKind button, bool is_down) {

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <windows.h>
 
 namespace bkvm {
@@ -48,12 +49,20 @@ public:
     bool Start(HINSTANCE hinst, HookCallbacks callbacks);
     void Stop();
 
-    // Show/hide transparent catcher window that hides the local cursor while controlling remote
+    // Thread-safe capture control: always executes on the hook owner thread via PostMessageW.
+    void RequestBeginCapture();
+    void RequestEndCapture(const Point2D& restore_pos);
+    void RequestCancelCapture();
+
+    // Direct owner-thread versions (prefer Request* when called cross-thread or from WH_MOUSE_LL).
     void BeginCaptureCursor();
     void EndCaptureCursor(const Point2D& restore_pos);
-    void MarkLocalCooldown(DWORD ms = 150);
+    void CancelCaptureCursor();
+    void MarkLocalCooldown(DWORD ms = 200);
 
     bool IsRawInputRegistered() const { return raw_input_ok_.load(); }
+    DWORD LastMouseHookError() const { return last_mouse_hook_error_.load(); }
+    DWORD LastKbdHookError() const { return last_kbd_hook_error_.load(); }
 
 private:
     static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam);
@@ -65,7 +74,11 @@ private:
     void DestroyCatcherWindow();
     void CreateRawInputWindow(HINSTANCE hinst);
     void DestroyRawInputWindow();
+    void BeginCaptureImpl(uint64_t expected_gen, bool check_gen);
+    void EndCaptureImpl(const Point2D& restore_pos, uint64_t expected_gen, bool check_gen);
+    void CancelCaptureImpl(uint64_t expected_gen, bool check_gen);
     void HandleRawMouse(int32_t dx, int32_t dy);
+    bool IsLeftButtonReallyDown();
     bool InCooldown() const;
 
     static InputHook* s_instance_;
@@ -73,14 +86,21 @@ private:
     HHOOK mouse_hook_ = nullptr;
     HHOOK kbd_hook_ = nullptr;
     HWND catcher_hwnd_ = nullptr;
-    HWND raw_hwnd_ = nullptr;
+    std::atomic<HWND> raw_hwnd_{nullptr};
     HCURSOR blank_cursor_ = nullptr;
     HookCallbacks cb_;
 
     std::atomic<bool> capturing_{false};
+    std::atomic<bool> capture_pending_{false};
+    std::atomic<bool> anchor_set_ok_{false};
+    std::atomic<uint64_t> capture_gen_{0};
     std::atomic<bool> raw_input_ok_{false};
     std::atomic<DWORD> cooldown_until_tick_{0};
     std::atomic<DWORD> capture_start_tick_{0};
+    std::atomic<DWORD> last_mouse_hook_error_{0};
+    std::atomic<DWORD> last_kbd_hook_error_{0};
+    std::mutex pending_mutex_;
+    Point2D pending_restore_pos_{};
     int32_t anchor_x_ = 0;
     int32_t anchor_y_ = 0;
     bool left_btn_down_ = false;
