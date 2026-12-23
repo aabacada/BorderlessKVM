@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.0";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.1";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";
@@ -68,6 +68,7 @@ inline constexpr const char* kTrayOpen = "打开主界面";
 inline constexpr const char* kTrayPause = "暂停跨屏共享";
 inline constexpr const char* kTrayResume = "恢复跨屏共享";
 inline constexpr const char* kTrayLockAll = "锁定所有电脑 (Ctrl+Alt+L)";
+inline constexpr const char* kTrayPasteRemote = "粘贴/拉取远端剪贴板文件";
 inline constexpr const char* kTrayReconnect = "重新连接所有设备";
 inline constexpr const char* kTrayOpenRecv = "打开文件接收目录";
 inline constexpr const char* kTrayRunAdmin = "以管理员身份重新启动";

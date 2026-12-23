@@ -36,6 +36,8 @@ enum class IpcType : uint16_t {
     FileClipRequestPull = 32,
     FileClipClearLocal = 33,
     FileClipClearRemote = 34,
+    PasteKeyPressed = 35,
+    SetRemoteOfferActive = 36,
 
     EdgeDragDetected = 40,
     EdgeDragSend = 41,

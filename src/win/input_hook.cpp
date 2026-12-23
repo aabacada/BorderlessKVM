@@ -2,6 +2,7 @@
 #include "core/layout.h"
 #include "win/input_inject.h"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace bkvm {
@@ -96,6 +97,7 @@ void InputHook::DestroyCatcherWindow() {
 
 void InputHook::CreateRawInputWindow(HINSTANCE hinst) {
     if (raw_hwnd_) return;
+    raw_input_ok_ = false;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = RawInputWndProc;
@@ -103,18 +105,25 @@ void InputHook::CreateRawInputWindow(HINSTANCE hinst) {
     wc.lpszClassName = kRawInputClass;
     RegisterClassExW(&wc);
 
-    raw_hwnd_ = CreateWindowExW(0, kRawInputClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hinst, nullptr);
+    // Use a hidden WS_POPUP tool window instead of HWND_MESSAGE for better Windows 7 WM_INPUT delivery.
+    raw_hwnd_ = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        kRawInputClass, L"",
+        WS_POPUP,
+        0, 0, 0, 0,
+        nullptr, nullptr, hinst, nullptr);
     if (raw_hwnd_) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = 0x01; // Generic Desktop
         rid.usUsage = 0x02;     // Mouse
         rid.dwFlags = RIDEV_INPUTSINK;
         rid.hwndTarget = raw_hwnd_;
-        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        raw_input_ok_ = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
     }
 }
 
 void InputHook::DestroyRawInputWindow() {
+    raw_input_ok_ = false;
     if (raw_hwnd_) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = 0x01;
@@ -158,6 +167,8 @@ void InputHook::Stop() {
 
 void InputHook::MarkLocalCooldown(DWORD ms) {
     cooldown_until_tick_.store(GetTickCount() + ms);
+    last_bump_edge_ = Edge::None;
+    bump_count_ = 0;
 }
 
 bool InputHook::InCooldown() const {
@@ -172,8 +183,11 @@ void InputHook::BeginCaptureCursor() {
     int cy = GetSystemMetrics(SM_CYSCREEN) / 2;
     anchor_x_ = cx;
     anchor_y_ = cy;
-    capturing_ = true;
+    last_bump_edge_ = Edge::None;
+    bump_count_ = 0;
+    capture_start_tick_.store(GetTickCount());
     suppress_next_warp_ = true;
+    capturing_ = true;
 
     if (catcher_hwnd_) {
         SetWindowPos(catcher_hwnd_, HWND_TOPMOST, cx - 32, cy - 32, 64, 64,
@@ -220,7 +234,7 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
     InputHook* self = s_instance_;
     auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
 
-    // Ignore our own injected events (edge-exit is now evaluated in unclamped MouseMoveRel handler)
+    // Ignore our own injected events (edge-exit is evaluated in unclamped MouseMoveRel handler)
     if (ms->dwExtraInfo == kBkvmExtraInfo) {
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
@@ -234,12 +248,24 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
     if (controlling) {
         switch (wParam) {
             case WM_MOUSEMOVE: {
-                if (self->suppress_next_warp_) {
+                // 1) Ignore exact echo of SetCursorPos(anchor_x_, anchor_y_)
+                if (ms->pt.x == self->anchor_x_ && ms->pt.y == self->anchor_y_) {
                     self->suppress_next_warp_ = false;
                     return 1;
                 }
                 int32_t dx = ms->pt.x - self->anchor_x_;
                 int32_t dy = ms->pt.y - self->anchor_y_;
+                // 2) Within the first 120ms after capture starts, drop stale pre-warp edge coordinates
+                //    (which previously produced dx = ±width/2 and jumped the remote cursor to screen center!)
+                DWORD elapsed = GetTickCount() - self->capture_start_tick_.load();
+                if (elapsed < 120 && (std::abs(dx) > 160 || std::abs(dy) > 160)) {
+                    self->suppress_next_warp_ = false;
+                    return 1;
+                }
+                if (self->suppress_next_warp_) {
+                    self->suppress_next_warp_ = false;
+                    return 1;
+                }
                 if (dx != 0 || dy != 0) {
                     if (self->cb_.on_remote_mouse_rel) {
                         self->cb_.on_remote_mouse_rel(dx, dy);
@@ -302,6 +328,42 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         int dz = self->cb_.get_corner_deadzone ? self->cb_.get_corner_deadzone() : 48;
 
         EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
+
+        // Consecutive edge-bump fallback for Win7 drivers that clamp ms->pt AND drop WM_INPUT
+        if (ec.edge == Edge::None) {
+            Edge wall = Edge::None;
+            int32_t push_dx = 0, push_dy = 0;
+            if (cur.x <= vs.left && ms->pt.x <= vs.left) {
+                wall = Edge::Left; push_dx = -1;
+            } else if (cur.x >= vs.right() - 1 && ms->pt.x >= vs.right() - 1) {
+                wall = Edge::Right; push_dx = 1;
+            } else if (cur.y <= vs.top && ms->pt.y <= vs.top) {
+                wall = Edge::Top; push_dy = -1;
+            } else if (cur.y >= vs.bottom() - 1 && ms->pt.y >= vs.bottom() - 1) {
+                wall = Edge::Bottom; push_dy = 1;
+            }
+            if (wall != Edge::None) {
+                DWORD now = GetTickCount();
+                if (wall == self->last_bump_edge_ && (now - self->last_bump_tick_) <= 180) {
+                    self->bump_count_ += 1;
+                } else {
+                    self->last_bump_edge_ = wall;
+                    self->bump_count_ = 1;
+                }
+                self->last_bump_tick_ = now;
+                if (self->bump_count_ >= 3) {
+                    ec = CheckEdgeCrossing(vs, cur.x, cur.y, push_dx, push_dy, avoid, dz);
+                    self->bump_count_ = 0;
+                }
+            } else {
+                self->last_bump_edge_ = Edge::None;
+                self->bump_count_ = 0;
+            }
+        } else {
+            self->last_bump_edge_ = Edge::None;
+            self->bump_count_ = 0;
+        }
+
         if (ec.edge != Edge::None && self->cb_.on_local_edge_cross) {
             if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos, self->left_btn_down_)) {
                 self->BeginCaptureCursor();
@@ -327,6 +389,7 @@ LRESULT CALLBACK InputHook::KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
     const bool is_ext = (kb->flags & LLKHF_EXTENDED) != 0;
     const bool ctrl_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool alt_down = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool shift_down = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool controlling = self->capturing_.load() && self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
 
     // Emergency escape hotkey: Ctrl + Alt + Home
@@ -349,6 +412,15 @@ LRESULT CALLBACK InputHook::KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
         }
         if (cmd != 0) {
             self->cb_.on_hotkey_action(cmd);
+            return 1;
+        }
+    }
+
+    // On-demand remote file paste intercept in Local mode: Ctrl+V or Shift+Insert
+    if (!controlling && !is_up && self->cb_.on_local_paste_key) {
+        bool is_paste = (ctrl_down && !alt_down && !shift_down && kb->vkCode == 'V') ||
+                        (shift_down && !ctrl_down && !alt_down && kb->vkCode == VK_INSERT);
+        if (is_paste && self->cb_.on_local_paste_key()) {
             return 1;
         }
     }

@@ -96,7 +96,8 @@ private:
     void OnLocalClipboardText(const std::string& text_utf8);
     void OnLocalClipboardImage(const std::vector<uint8_t>& dib);
     void OnLocalClipboardFiles(const std::vector<std::string>& paths_utf8);
-    std::vector<std::string> OnRenderDelayedFiles(uint64_t offer_id, uint64_t peer_id, uint64_t total_bytes);
+    void TriggerOnDemandFilePull();
+    void NotifyServiceOfferActive(bool active);
     void SendFileClipRequest(uint64_t offer_id, uint64_t peer_id);
     void StartOutgoingFileTransfer(uint64_t peer_id, FileTransferMode mode, const std::vector<std::string>& paths_utf8);
     void OnTransferProgressAsync(const FileTransferProgress& p);
@@ -230,12 +231,9 @@ private:
     std::mutex offer_mutex_;
     uint64_t active_local_offer_id_ = 0;
     std::vector<std::string> active_local_offer_paths_;
-    std::atomic<bool> sync_pull_active_{false};
-    std::atomic<bool> sync_pull_done_{false};
-    std::atomic<bool> sync_pull_failed_{false};
-    std::vector<std::string> sync_pull_paths_;
-    std::atomic<bool> async_pull_active_{false};
-    HWND async_pull_target_hwnd_ = nullptr;
+    std::atomic<bool> pull_in_progress_{false};
+    HWND pull_target_hwnd_ = nullptr;
+    std::atomic<DWORD> enter_focus_tick_{0};
 
     // Background file-send threads
     std::mutex send_threads_mutex_;

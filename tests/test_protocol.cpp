@@ -131,5 +131,31 @@ bool TestProtocol() {
         CHECK_EQ(rn, "report.pdf");
     }
 
+    // 5. Canonical FocusEnter/FocusSwitch (9-byte) + legacy 17-byte compatibility + NaN clamp
+    {
+        auto fe = EncodeFocusMsg(Edge::Left, 0.25);
+        CHECK_EQ(fe.size(), 9u);
+        Edge out_e = Edge::None;
+        double out_np = 0.0;
+        CHECK(DecodeFocusMsg(fe.data(), fe.size(), out_e, out_np));
+        CHECK_EQ(static_cast<int>(out_e), static_cast<int>(Edge::Left));
+        CHECK(out_np > 0.24 && out_np < 0.26);
+
+        // Legacy 17-byte v1.2.0 service format
+        ByteWriter legacy;
+        legacy.WriteU64(0x123456789ABCDEF0ULL);
+        legacy.WriteU8(static_cast<uint8_t>(Edge::Right));
+        legacy.WriteF64(0.75);
+        CHECK(DecodeFocusMsg(legacy.Data().data(), legacy.Data().size(), out_e, out_np));
+        CHECK_EQ(static_cast<int>(out_e), static_cast<int>(Edge::Right));
+        CHECK(out_np > 0.74 && out_np < 0.76);
+
+        // Invalid edge rejected
+        ByteWriter bad;
+        bad.WriteU8(99);
+        bad.WriteF64(0.5);
+        CHECK(!DecodeFocusMsg(bad.Data().data(), bad.Data().size(), out_e, out_np));
+    }
+
     return true;
 }

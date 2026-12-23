@@ -78,11 +78,18 @@ std::string JoinIps(const std::vector<std::string>& ips) {
     return out;
 }
 
-std::string BaseNameUtf8(const std::string& path) {
-    std::string p = path;
-    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) p.pop_back();
-    size_t pos = p.find_last_of("/\\");
-    return (pos == std::string::npos) ? p : p.substr(pos + 1);
+bool IsPathInsideDir(const std::string& path_utf8, const std::string& dir_utf8) {
+    if (path_utf8.empty() || dir_utf8.empty()) return false;
+    std::string p = path_utf8;
+    std::string d = dir_utf8;
+    std::replace(p.begin(), p.end(), '/', '\\');
+    std::replace(d.begin(), d.end(), '/', '\\');
+    std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    std::transform(d.begin(), d.end(), d.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    while (d.size() > 1 && d.back() == '\\') d.pop_back();
+    if (p.size() < d.size()) return false;
+    if (p.compare(0, d.size(), d) != 0) return false;
+    return p.size() == d.size() || p[d.size()] == '\\';
 }
 
 void ApplyMouseSensitivity(int32_t& dx, int32_t& dy,
@@ -256,9 +263,7 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     ccb.on_text = [this](const std::string& t) { OnLocalClipboardText(t); };
     ccb.on_image_dib = [this](const std::vector<uint8_t>& d) { OnLocalClipboardImage(d); };
     ccb.on_files = [this](const std::vector<std::string>& p) { OnLocalClipboardFiles(p); };
-    ccb.on_render_files = [this](uint64_t oid, uint64_t pid, uint64_t total_bytes) {
-        return OnRenderDelayedFiles(oid, pid, total_bytes);
-    };
+    ccb.on_offer_invalidated = [this]() { NotifyServiceOfferActive(false); };
     clipboard_.Start(hinst_, ccb);
 
     // Optional service mode: attach if BorderlessKVMService is running, otherwise run standalone
@@ -332,11 +337,19 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
         hcb.on_hotkey_action = [this](int cmd) {
             if (hwnd_) PostMessageW(hwnd_, WM_BKVM_HOTKEY, static_cast<WPARAM>(cmd), 0);
         };
+        hcb.on_local_paste_key = [this]() -> bool {
+            if (!cfg_.share_files || !clipboard_.IsOfferStillOnClipboard()) return false;
+            if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PASTE_TRIGGER, 0, 0);
+            return true;
+        };
 
         if (!hook_.Start(hinst_, hcb)) {
             Logger::Instance().Warn("安装全局键鼠钩子失败，请尝试以管理员身份重新启动。");
         } else {
-            Logger::Instance().Info("无界键鼠 v1.2.0（独立模式）已启动，正在等待局域网设备连接...");
+            if (!hook_.IsRawInputRegistered()) {
+                Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
+            }
+            Logger::Instance().Info("无界键鼠 v1.2.1（独立模式）已启动，正在等待局域网设备连接...");
         }
     }
 
@@ -642,6 +655,15 @@ void MainWindow::HandleIpcMessage(win::IpcType type, const uint8_t* data, size_t
             } else {
                 delete info;
             }
+            break;
+        }
+        case win::IpcType::FileClipClearRemote: {
+            clipboard_.ClearPendingOffer();
+            NotifyServiceOfferActive(false);
+            break;
+        }
+        case win::IpcType::PasteKeyPressed: {
+            if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PASTE_TRIGGER, 0, 0);
             break;
         }
         case win::IpcType::EdgeDragDetected: {
@@ -1093,6 +1115,13 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             int32_t dx = 0, dy = 0;
             if (r.ReadI32(dx) && r.ReadI32(dy)) {
                 ScreenRect local_sr = win::GetVirtualScreenRect();
+                // Drop anomalous single-frame warp spikes right after entering ControlledByRemote
+                DWORD since_enter = GetTickCount() - enter_focus_tick_.load();
+                if (since_enter < 120 &&
+                    (std::abs(dx) > local_sr.width / 4 || std::abs(dy) > local_sr.height / 4)) {
+                    break;
+                }
+
                 ApplyMouseSensitivity(dx, dy, GetPeerScreen(peer_id), local_sr,
                                       cfg_.auto_mouse_sensitivity, cfg_.mouse_sensitivity_pct);
 
@@ -1108,10 +1137,8 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                         neighbor = layout_.FindNeighbor(cfg_.machine_id, ec.edge, GetOnlineIncludingSelf());
                     }
                     if (neighbor.has_value()) {
-                        ByteWriter w;
-                        w.WriteU8(static_cast<uint8_t>(ec.edge));
-                        w.WriteF64(ec.norm_pos);
-                        mesh_.SendControl(peer_id, MsgType::FocusSwitch, w.Data());
+                        auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
+                        mesh_.SendControl(peer_id, MsgType::FocusSwitch, fs.data(), fs.size());
                         break;
                     }
                 }
@@ -1157,13 +1184,15 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             break;
         }
         case MsgType::FocusEnter: {
-            uint8_t edge_u8 = 0;
+            Edge entry_edge = Edge::Left;
             double norm_pos = 0.5;
-            if (r.ReadU8(edge_u8) && r.ReadF64(norm_pos)) {
+            if (DecodeFocusMsg(body, len, entry_edge, norm_pos)) {
                 engine_.EnterControlledByRemote(peer_id);
                 ScreenRect vs = win::GetVirtualScreenRect();
-                Point2D pos = MapEntryPosition(vs, static_cast<Edge>(edge_u8), norm_pos);
+                Point2D pos = MapEntryPosition(vs, entry_edge, norm_pos);
+                SetCursorPos(pos.x, pos.y);
                 win::InjectMouseMoveAbs(pos.x, pos.y);
+                enter_focus_tick_.store(GetTickCount());
                 if (hwnd_) {
                     if (cfg_.show_focus_glow) PostMessageW(hwnd_, WM_BKVM_FOCUS_GLOW, 0, 0);
                     PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
@@ -1180,10 +1209,9 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             break;
         }
         case MsgType::FocusSwitch: {
-            uint8_t exit_edge_u8 = 0;
+            Edge exit_edge = Edge::Left;
             double norm_pos = 0.5;
-            if (r.ReadU8(exit_edge_u8) && r.ReadF64(norm_pos)) {
-                Edge exit_edge = static_cast<Edge>(exit_edge_u8);
+            if (DecodeFocusMsg(body, len, exit_edge, norm_pos)) {
                 auto online = GetOnlineIncludingSelf();
                 std::optional<uint64_t> next_id;
                 {
@@ -1198,10 +1226,8 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                     mesh_.SendControl(peer_id, MsgType::ReleaseAllKeys, nullptr, 0);
                     mesh_.SendControl(peer_id, MsgType::FocusLeave, nullptr, 0);
                     engine_.EnterControllingRemote(*next_id);
-                    ByteWriter w;
-                    w.WriteU8(static_cast<uint8_t>(OppositeEdge(exit_edge)));
-                    w.WriteF64(norm_pos);
-                    mesh_.SendControl(*next_id, MsgType::FocusEnter, w.Data());
+                    auto fe = EncodeFocusMsg(OppositeEdge(exit_edge), norm_pos);
+                    mesh_.SendControl(*next_id, MsgType::FocusEnter, fe.data(), fe.size());
                     if (hwnd_) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
                 }
             }
@@ -1261,7 +1287,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             break;
         }
         case MsgType::FileClipClear: {
-            clipboard_.ClearDelayedOffer();
+            clipboard_.ClearPendingOffer();
             break;
         }
         case MsgType::FileClipRequest: {
@@ -1341,10 +1367,8 @@ bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_d
     last_exit_norm_ = norm_pos;
     engine_.EnterControllingRemote(*target);
 
-    ByteWriter w;
-    w.WriteU8(static_cast<uint8_t>(OppositeEdge(edge)));
-    w.WriteF64(norm_pos);
-    mesh_.SendControl(*target, MsgType::FocusEnter, w.Data());
+    auto fe = EncodeFocusMsg(OppositeEdge(edge), norm_pos);
+    mesh_.SendControl(*target, MsgType::FocusEnter, fe.data(), fe.size());
 
     if (hwnd_) {
         PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
@@ -1402,10 +1426,8 @@ void MainWindow::FocusSlot(size_t slot_idx) {
         mesh_.SendControl(prev, MsgType::FocusLeave, nullptr, 0);
     }
     engine_.EnterControllingRemote(target_id);
-    ByteWriter w;
-    w.WriteU8(static_cast<uint8_t>(Edge::Left));
-    w.WriteF64(0.5);
-    mesh_.SendControl(target_id, MsgType::FocusEnter, w.Data());
+    auto fe = EncodeFocusMsg(Edge::Left, 0.5);
+    mesh_.SendControl(target_id, MsgType::FocusEnter, fe.data(), fe.size());
     hook_.BeginCaptureCursor();
     RefreshDevicesUI();
 }
@@ -1468,6 +1490,18 @@ void MainWindow::OnLocalClipboardImage(const std::vector<uint8_t>& dib) {
 
 void MainWindow::OnLocalClipboardFiles(const std::vector<std::string>& paths_utf8) {
     if (!cfg_.share_files || paths_utf8.empty()) return;
+
+    // Loopback guard: never re-broadcast files already downloaded into ClipCache!
+    const std::string cache_dir = win::GetClipCacheDirUtf8();
+    bool all_in_cache = true;
+    for (const auto& p : paths_utf8) {
+        if (!IsPathInsideDir(p, cache_dir)) {
+            all_in_cache = false;
+            break;
+        }
+    }
+    if (all_in_cache) return;
+
     TransferPlan plan;
     if (!BuildTransferPlan(paths_utf8, plan)) return;
 
@@ -1495,8 +1529,15 @@ void MainWindow::OnLocalClipboardFiles(const std::vector<std::string>& paths_utf
         for (const auto& rn : plan.root_names) w.WriteString(rn);
         mesh_.BroadcastControl(MsgType::FileClipOffer, w.Data().data(), w.Data().size());
     }
-    Logger::Instance().Info("已向在线设备通知文件清单（按需粘贴模式，0 字节预传）：" +
+    Logger::Instance().Info("已向在线设备通知文件清单（仅粘贴时传输，0 字节预传）：" +
                              std::to_string(plan.total_files) + " 个文件，共 " + FormatSizeZh(plan.total_bytes));
+}
+
+void MainWindow::NotifyServiceOfferActive(bool active) {
+    if (!using_service_.load()) return;
+    ByteWriter w;
+    w.WriteU8(active ? 1 : 0);
+    ipc_.Send(win::IpcType::SetRemoteOfferActive, w.Data().data(), w.Data().size());
 }
 
 void MainWindow::SendFileClipRequest(uint64_t offer_id, uint64_t peer_id) {
@@ -1512,48 +1553,21 @@ void MainWindow::SendFileClipRequest(uint64_t offer_id, uint64_t peer_id) {
     }
 }
 
-std::vector<std::string> MainWindow::OnRenderDelayedFiles(uint64_t offer_id, uint64_t peer_id, uint64_t total_bytes) {
-    if (!cfg_.share_files) return {};
-
-    // Large files (>100 MB): pull asynchronously with progress popup, then write CF_HDROP & Ctrl+V
-    if (total_bytes > kSyncPasteMaxBytes) {
-        if (!async_pull_active_.exchange(true)) {
-            async_pull_target_hwnd_ = GetForegroundWindow();
-            Logger::Instance().Info("检测到较大文件（" + FormatSizeZh(total_bytes) + "），正在后台拉取，完成后自动粘贴...");
-            SendFileClipRequest(offer_id, peer_id);
-        }
-        return {};
+void MainWindow::TriggerOnDemandFilePull() {
+    if (!cfg_.share_files) return;
+    if (!clipboard_.IsOfferStillOnClipboard()) {
+        clipboard_.ClearPendingOffer();
+        NotifyServiceOfferActive(false);
+        return;
     }
+    uint64_t offer_id = 0, peer_id = 0, total_bytes = 0;
+    if (!clipboard_.GetPendingOffer(offer_id, peer_id, total_bytes)) return;
+    if (pull_in_progress_.exchange(true)) return;
 
-    // Normal files (<=100 MB): synchronous pull with Win32 message pump for instant native Ctrl+V
-    sync_pull_paths_.clear();
-    sync_pull_done_ = false;
-    sync_pull_failed_ = false;
-    sync_pull_active_ = true;
+    pull_target_hwnd_ = GetForegroundWindow();
+    NotifyServiceOfferActive(false);
+    Logger::Instance().Info("检测到粘贴操作，开始按需拉取远端文件（共 " + FormatSizeZh(total_bytes) + "）...");
     SendFileClipRequest(offer_id, peer_id);
-
-    DWORD start = GetTickCount();
-    while (!sync_pull_done_.load() && !sync_pull_failed_.load() && !shutting_down_.load()) {
-        MSG msg{};
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage(static_cast<int>(msg.wParam));
-                sync_pull_active_ = false;
-                return {};
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if (GetTickCount() - start > 60000) {
-            break;
-        }
-        Sleep(10);
-    }
-    sync_pull_active_ = false;
-    if (sync_pull_done_.load() && !sync_pull_paths_.empty()) {
-        return sync_pull_paths_;
-    }
-    return {};
 }
 
 void MainWindow::SendCtrlVToForeground() {
@@ -2118,6 +2132,9 @@ void MainWindow::OnCommand(int id, int code, HWND) {
         case IDM_TRAY_LOCK_ALL:
             LockAllMachines();
             break;
+        case IDM_TRAY_PASTE_REMOTE:
+            TriggerOnDemandFilePull();
+            break;
         case IDM_TRAY_RECONNECT:
             ReconnectAllAsync();
             break;
@@ -2241,27 +2258,22 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             auto* p = reinterpret_cast<FileTransferProgress*>(lParam);
             if (p) {
                 if (p->mode == FileTransferMode::ClipPaste) {
-                    if (sync_pull_active_.load()) {
-                        if (p->finished && !p->output_paths.empty()) {
-                            sync_pull_paths_ = p->output_paths;
-                            sync_pull_done_ = true;
-                        } else {
-                            sync_pull_failed_ = true;
-                        }
-                    } else if (async_pull_active_.exchange(false)) {
-                        if (p->finished && !p->output_paths.empty()) {
-                            clipboard_.SetFilesUtf8(p->output_paths);
-                            HWND fg = GetForegroundWindow();
-                            if (async_pull_target_hwnd_ && fg == async_pull_target_hwnd_) {
-                                SendCtrlVToForeground();
-                                Logger::Instance().Info("大文件拉取完成，已自动粘贴。");
-                            } else {
-                                tray_.ShowBalloon(str::kAppName, "大文件已就绪，请按 Ctrl+V 粘贴。");
-                            }
-                        }
-                        async_pull_target_hwnd_ = nullptr;
-                    } else if (p->finished && !p->output_paths.empty()) {
+                    bool was_pull = pull_in_progress_.exchange(false);
+                    HWND target_hw = pull_target_hwnd_;
+                    pull_target_hwnd_ = nullptr;
+
+                    if (p->finished && !p->output_paths.empty()) {
                         clipboard_.SetFilesUtf8(p->output_paths);
+                        NotifyServiceOfferActive(false);
+                        if (was_pull && target_hw && GetForegroundWindow() == target_hw) {
+                            SendCtrlVToForeground();
+                            Logger::Instance().Info("远端文件拉取完成，已自动粘贴。");
+                        } else {
+                            tray_.ShowBalloon(str::kAppName, "远端文件已就绪，请按 Ctrl+V 粘贴。");
+                            Logger::Instance().Info("远端文件已就绪，可按 Ctrl+V 粘贴。");
+                        }
+                    } else if (was_pull) {
+                        Logger::Instance().Warn("拉取远端文件失败或已取消。");
                     }
                 } else if (p->finished && !p->output_paths.empty()) {
                     tray_.ShowBalloon(str::kAppName, "已接收 " + std::to_string(p->files_done) + " 个文件，点击进度窗可打开目录。");
@@ -2276,18 +2288,38 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (info) {
                 if (cfg_.share_files) {
                     CleanupDirectoryContents(win::GetClipCacheDirUtf8());
-                    clipboard_.SetDelayedFilesOffer(info->offer_id, info->from_id, info->total_bytes);
-                    Logger::Instance().Info("已就绪远端文件（粘贴时才传输）：" +
-                                             std::to_string(info->total_files) + " 个文件，共 " +
-                                             FormatSizeZh(info->total_bytes));
+                    pull_in_progress_ = false;
+                    clipboard_.SetPrivateFileOffer(info->offer_id, info->from_id, info->total_bytes);
+                    NotifyServiceOfferActive(true);
+                    std::string desc = "远端已复制 " + std::to_string(info->total_files) +
+                                       " 个文件（" + FormatSizeZh(info->total_bytes) + "），按 Ctrl+V 粘贴时开始传输。";
+                    Logger::Instance().Info(desc);
+                    tray_.ShowBalloon(str::kAppName, desc);
                 }
                 delete info;
             }
             return 0;
         }
+        case WM_BKVM_PASTE_TRIGGER:
+            TriggerOnDemandFilePull();
+            return 0;
         case WM_BKVM_FOCUS_GLOW:
             if (cfg_.show_focus_glow) {
-                focus_overlay_.Flash(win::GetVirtualScreenRect(), 320);
+                POINT pt{};
+                GetCursorPos(&pt);
+                ScreenRect target_sr = win::GetVirtualScreenRect();
+                HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+                if (mon) {
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(mon, &mi)) {
+                        target_sr.left = mi.rcMonitor.left;
+                        target_sr.top = mi.rcMonitor.top;
+                        target_sr.width = mi.rcMonitor.right - mi.rcMonitor.left;
+                        target_sr.height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                    }
+                }
+                focus_overlay_.Flash(target_sr, 450);
             }
             return 0;
         case WM_BKVM_HOTKEY:

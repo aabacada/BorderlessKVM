@@ -8,6 +8,7 @@ namespace bkvm {
 namespace {
 
 inline double Clamp01(double v) {
+    if (!std::isfinite(v)) return 0.5;
     if (v < 0.0) return 0.0;
     if (v > 1.0) return 1.0;
     return v;

@@ -27,6 +27,10 @@ struct HookCallbacks {
     // cmd: 1..4 = focus slot 0..3, 100 = lock all PCs (Ctrl+Alt+L), 101 = toggle pause (Ctrl+Alt+P)
     std::function<void(int cmd)> on_hotkey_action;
 
+    // Called when local user presses Ctrl+V (or Shift+Insert) while NOT controlling remote.
+    // Return true to swallow the paste key (e.g. when starting an on-demand remote file pull).
+    std::function<bool()> on_local_paste_key;
+
     // Query current state
     std::function<bool()> is_sharing_enabled;
     std::function<bool()> is_hotkeys_enabled;
@@ -48,6 +52,8 @@ public:
     void BeginCaptureCursor();
     void EndCaptureCursor(const Point2D& restore_pos);
     void MarkLocalCooldown(DWORD ms = 150);
+
+    bool IsRawInputRegistered() const { return raw_input_ok_.load(); }
 
 private:
     static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam);
@@ -72,11 +78,18 @@ private:
     HookCallbacks cb_;
 
     std::atomic<bool> capturing_{false};
+    std::atomic<bool> raw_input_ok_{false};
     std::atomic<DWORD> cooldown_until_tick_{0};
+    std::atomic<DWORD> capture_start_tick_{0};
     int32_t anchor_x_ = 0;
     int32_t anchor_y_ = 0;
     bool left_btn_down_ = false;
     bool suppress_next_warp_ = false;
+
+    // Fallback consecutive edge-bump tracking for drivers that clamp ms->pt and drop WM_INPUT
+    Edge last_bump_edge_ = Edge::None;
+    DWORD last_bump_tick_ = 0;
+    int bump_count_ = 0;
 };
 
 } // namespace win

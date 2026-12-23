@@ -143,4 +143,9 @@ private:
     bool initialized_ = false;
 };
 
+// Canonical wire format for FocusEnter / FocusSwitch: [u8 edge][f64 norm_pos] (9 bytes).
+// DecodeFocusMsg also accepts legacy 17-byte [u64][u8 edge][f64 norm_pos] frames from v1.2.0 service mode.
+std::vector<uint8_t> EncodeFocusMsg(Edge edge, double norm_pos);
+bool DecodeFocusMsg(const uint8_t* data, size_t len, Edge& out_edge, double& out_norm_pos);
+
 } // namespace bkvm

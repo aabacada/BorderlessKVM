@@ -1,9 +1,9 @@
-# 无界键鼠 (BorderlessKVM) v1.2.0
+# 无界键鼠 (BorderlessKVM) v1.2.1
 
 一款原生 C++17 Win32 开发的局域网跨电脑键盘鼠标共享与文件传输软件，灵感来自 Microsoft Garage Mouse without Borders。  
 全简体中文界面与托盘菜单，**零外部运行库依赖**，原生兼容 **Windows 7 / Windows 10 / Windows 11（32 位与 64 位）**。
 
-## v1.2.0 核心特性
+## v1.2.1 核心特性
 
 - **原生 Win32 + 零依赖**：静态链接，不依赖 .NET Framework 或 VC++ 运行库，Win7 SP0/SP1、Win10、Win11 装完即用。
 - **丝滑跨屏与多分辨率适配**：
@@ -31,7 +31,7 @@
 
 ## 使用说明
 
-1. 在所有需要互控的电脑上运行 `BorderlessKVM-Setup-1.2.0.exe` 安装（推荐勾选「添加 Windows 防火墙放行规则」；默认独立模式即可，如需开机锁屏输入可勾选后台服务）。
+1. 在所有需要互控的电脑上运行 `BorderlessKVM-Setup-1.2.1.exe` 安装（推荐勾选「添加 Windows 防火墙放行规则」；默认独立模式即可，如需开机锁屏输入可勾选后台服务）。
 2. 打开主界面 **「设备与布局」** 标签页，可设置本机别名并确保所有电脑使用相同的 **共享安全码**。
 3. 在布局画布中拖动电脑卡片，使其与真实物理桌面的屏幕摆放顺序一致（箭头指示可跨屏方向）。
 4. 将鼠标滑出屏幕边缘即可无缝控制另一台电脑；右键点击动态状态托盘图标可快速暂停/恢复、锁定全部电脑、重连、打开接收目录或提权重启。
@@ -57,7 +57,7 @@ bash scripts/build_windows.sh
 ```
 
 输出产物位于 `dist/` 目录：
-- `dist/BorderlessKVM-Setup-1.2.0.exe`（x64 + x86 二合一安装程序）
+- `dist/BorderlessKVM-Setup-1.2.1.exe`（x64 + x86 二合一安装程序）
 - `dist/BorderlessKVM-x64.exe`（64 位绿色版）
 - `dist/BorderlessKVM-x86.exe`（32 位绿色版）
 

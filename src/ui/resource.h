@@ -9,6 +9,7 @@
 #define IDM_TRAY_OPEN_RECV   2004
 #define IDM_TRAY_RUN_ADMIN   2005
 #define IDM_TRAY_LOCK_ALL    2007
+#define IDM_TRAY_PASTE_REMOTE 2008
 #define IDM_TRAY_EXIT        2006
 
 // Custom window messages
@@ -31,3 +32,4 @@
 #define WM_BKVM_ASYNC_STATUS    (WM_APP + 17)
 #define WM_BKVM_HOTKEY          (WM_APP + 18)
 #define WM_BKVM_LOCK_ALL        (WM_APP + 19)
+#define WM_BKVM_PASTE_TRIGGER   (WM_APP + 20)

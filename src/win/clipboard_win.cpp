@@ -10,6 +10,7 @@ namespace win {
 
 namespace {
 const wchar_t* kClipWndClass = L"BorderlessKVMClipboardWnd";
+const wchar_t* kPrivateOfferFormatName = L"BorderlessKVM_FileOffer_v1";
 constexpr size_t kMaxImageBytes = 32 * 1024 * 1024;
 } // namespace
 
@@ -20,6 +21,7 @@ ClipboardMonitor::~ClipboardMonitor() {
 bool ClipboardMonitor::Start(HINSTANCE hinst, ClipboardCallbacks callbacks) {
     Stop();
     cb_ = std::move(callbacks);
+    offer_fmt_ = RegisterClipboardFormatW(kPrivateOfferFormatName);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -34,7 +36,7 @@ bool ClipboardMonitor::Start(HINSTANCE hinst, ClipboardCallbacks callbacks) {
 }
 
 void ClipboardMonitor::Stop() {
-    ClearDelayedOffer();
+    ClearPendingOffer();
     if (hwnd_) {
         RemoveClipboardFormatListener(hwnd_);
         DestroyWindow(hwnd_);
@@ -51,28 +53,9 @@ LRESULT CALLBACK ClipboardMonitor::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
     auto* self = reinterpret_cast<ClipboardMonitor*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
-    switch (msg) {
-        case WM_CLIPBOARDUPDATE:
-            self->HandleClipboardUpdate();
-            return 0;
-        case WM_RENDERFORMAT:
-            self->HandleRenderFormat(static_cast<UINT>(wParam));
-            return 0;
-        case WM_RENDERALLFORMATS:
-            // Do NOT pull remote files on shutdown/exit.
-            self->ClearDelayedOffer();
-            return 0;
-        case WM_DESTROYCLIPBOARD:
-            if (!self->setting_delayed_ && self->has_delayed_offer_) {
-                self->has_delayed_offer_ = false;
-                self->delayed_offer_id_ = 0;
-                self->delayed_peer_id_ = 0;
-                self->delayed_total_bytes_ = 0;
-                if (self->cb_.on_delayed_cleared) self->cb_.on_delayed_cleared();
-            }
-            return 0;
-        default:
-            break;
+    if (msg == WM_CLIPBOARDUPDATE) {
+        self->HandleClipboardUpdate();
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -81,6 +64,19 @@ void ClipboardMonitor::HandleClipboardUpdate() {
     if (ignoring_self_) return;
     DWORD seq = GetClipboardSequenceNumber();
     if (seq != 0 && seq == ignore_seq_) return;
+
+    // Never touch or broadcast our own private file offer placeholder!
+    if (offer_fmt_ != 0 && IsClipboardFormatAvailable(offer_fmt_)) {
+        return;
+    }
+
+    // If a remote file offer was pending, a new local clipboard write replaced it — invalidate!
+    if (has_offer_.exchange(false)) {
+        offer_id_ = 0;
+        offer_peer_id_ = 0;
+        offer_total_bytes_ = 0;
+        if (cb_.on_offer_invalidated) cb_.on_offer_invalidated();
+    }
 
     if (!OpenClipboard(hwnd_)) return;
 
@@ -142,31 +138,6 @@ void ClipboardMonitor::HandleClipboardUpdate() {
     CloseClipboard();
 }
 
-void ClipboardMonitor::HandleRenderFormat(UINT fmt) {
-    // Win32 rule: inside WM_RENDERFORMAT, NEVER call OpenClipboard / EmptyClipboard / CloseClipboard.
-    // Only call SetClipboardData().
-    if (fmt != CF_HDROP || !has_delayed_offer_ || !cb_.on_render_files) return;
-
-    uint64_t oid = delayed_offer_id_;
-    uint64_t pid = delayed_peer_id_;
-    uint64_t total_bytes = delayed_total_bytes_;
-
-    std::vector<std::string> paths = cb_.on_render_files(oid, pid, total_bytes);
-    if (paths.empty()) {
-        return;
-    }
-
-    HGLOBAL mem = BuildHDropGlobal(paths);
-    if (mem) {
-        if (!SetClipboardData(CF_HDROP, mem)) {
-            GlobalFree(mem);
-        } else {
-            has_delayed_offer_ = false;
-            ignore_seq_ = GetClipboardSequenceNumber();
-        }
-    }
-}
-
 HGLOBAL ClipboardMonitor::BuildHDropGlobal(const std::vector<std::string>& paths_utf8) {
     std::wstring multi;
     for (const auto& p : paths_utf8) {
@@ -194,7 +165,7 @@ HGLOBAL ClipboardMonitor::BuildHDropGlobal(const std::vector<std::string>& paths
 
 bool ClipboardMonitor::SetTextUtf8(const std::string& text_utf8) {
     if (!hwnd_) return false;
-    ClearDelayedOffer();
+    ClearPendingOffer();
     std::wstring w = Utf8ToWide(text_utf8);
     ignoring_self_ = true;
     if (!OpenClipboard(hwnd_)) {
@@ -223,7 +194,7 @@ bool ClipboardMonitor::SetTextUtf8(const std::string& text_utf8) {
 
 bool ClipboardMonitor::SetImageDib(const std::vector<uint8_t>& dib_bytes) {
     if (!hwnd_ || dib_bytes.empty()) return false;
-    ClearDelayedOffer();
+    ClearPendingOffer();
     ignoring_self_ = true;
     if (!OpenClipboard(hwnd_)) {
         ignoring_self_ = false;
@@ -254,10 +225,8 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
     if (!mem) return false;
 
     ignoring_self_ = true;
-    setting_delayed_ = true;
     if (!OpenClipboard(hwnd_)) {
         GlobalFree(mem);
-        setting_delayed_ = false;
         ignoring_self_ = false;
         return false;
     }
@@ -265,49 +234,63 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
     if (!SetClipboardData(CF_HDROP, mem)) {
         GlobalFree(mem);
         CloseClipboard();
-        setting_delayed_ = false;
         ignoring_self_ = false;
         return false;
     }
-    has_delayed_offer_ = false;
-    delayed_offer_id_ = 0;
-    delayed_peer_id_ = 0;
-    delayed_total_bytes_ = 0;
+    ClearPendingOffer();
     ignore_seq_ = GetClipboardSequenceNumber();
     CloseClipboard();
-    setting_delayed_ = false;
     ignoring_self_ = false;
     return true;
 }
 
-bool ClipboardMonitor::SetDelayedFilesOffer(uint64_t offer_id, uint64_t peer_id, uint64_t total_bytes) {
-    if (!hwnd_) return false;
+bool ClipboardMonitor::SetPrivateFileOffer(uint64_t offer_id, uint64_t peer_id, uint64_t total_bytes) {
+    if (!hwnd_ || offer_fmt_ == 0) return false;
     ignoring_self_ = true;
-    setting_delayed_ = true;
     if (!OpenClipboard(hwnd_)) {
-        setting_delayed_ = false;
         ignoring_self_ = false;
         return false;
     }
     EmptyClipboard();
-    // Passing NULL registers delayed rendering for CF_HDROP
-    SetClipboardData(CF_HDROP, nullptr);
-    has_delayed_offer_ = true;
-    delayed_offer_id_ = offer_id;
-    delayed_peer_id_ = peer_id;
-    delayed_total_bytes_ = total_bytes;
+
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(uint64_t));
+    if (mem) {
+        auto* dst = static_cast<uint64_t*>(GlobalLock(mem));
+        if (dst) {
+            *dst = offer_id;
+            GlobalUnlock(mem);
+            SetClipboardData(offer_fmt_, mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    offer_id_ = offer_id;
+    offer_peer_id_ = peer_id;
+    offer_total_bytes_ = total_bytes;
+    has_offer_ = true;
     ignore_seq_ = GetClipboardSequenceNumber();
     CloseClipboard();
-    setting_delayed_ = false;
     ignoring_self_ = false;
     return true;
 }
 
-void ClipboardMonitor::ClearDelayedOffer() {
-    has_delayed_offer_ = false;
-    delayed_offer_id_ = 0;
-    delayed_peer_id_ = 0;
-    delayed_total_bytes_ = 0;
+void ClipboardMonitor::ClearPendingOffer() {
+    has_offer_ = false;
+    offer_id_ = 0;
+    offer_peer_id_ = 0;
+    offer_total_bytes_ = 0;
+}
+
+bool ClipboardMonitor::IsOfferStillOnClipboard() const {
+    return has_offer_.load() && offer_fmt_ != 0 && IsClipboardFormatAvailable(offer_fmt_) != FALSE;
+}
+
+bool ClipboardMonitor::GetPendingOffer(uint64_t& out_offer_id, uint64_t& out_peer_id, uint64_t& out_total_bytes) const {
+    if (!has_offer_.load()) return false;
+    out_offer_id = offer_id_;
+    out_peer_id = offer_peer_id_;
+    out_total_bytes = offer_total_bytes_;
+    return true;
 }
 
 } // namespace win

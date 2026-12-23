@@ -1,5 +1,6 @@
 #include "core/protocol.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace bkvm {
@@ -289,6 +290,37 @@ bool EncryptedChannel::Open(const uint8_t* frame_after_len, size_t frame_after_l
     recv_seq_ = seq;
     out_type = static_cast<MsgType>(plaintext[0]);
     out_body.assign(plaintext.begin() + 1, plaintext.end());
+    return true;
+}
+
+std::vector<uint8_t> EncodeFocusMsg(Edge edge, double norm_pos) {
+    if (!std::isfinite(norm_pos)) norm_pos = 0.5;
+    if (norm_pos < 0.0) norm_pos = 0.0;
+    if (norm_pos > 1.0) norm_pos = 1.0;
+    ByteWriter w;
+    w.WriteU8(static_cast<uint8_t>(edge));
+    w.WriteF64(norm_pos);
+    return w.Take();
+}
+
+bool DecodeFocusMsg(const uint8_t* data, size_t len, Edge& out_edge, double& out_norm_pos) {
+    if (!data) return false;
+    ByteReader r(data, len);
+    if (len == 17) {
+        uint64_t ignored_id = 0;
+        if (!r.ReadU64(ignored_id)) return false;
+    } else if (len != 9) {
+        return false;
+    }
+    uint8_t edge_u8 = 0;
+    double np = 0.5;
+    if (!r.ReadU8(edge_u8) || !r.ReadF64(np)) return false;
+    if (edge_u8 < uint8_t(Edge::Left) || edge_u8 > uint8_t(Edge::Bottom)) return false;
+    if (!std::isfinite(np)) np = 0.5;
+    if (np < 0.0) np = 0.0;
+    if (np > 1.0) np = 1.0;
+    out_edge = static_cast<Edge>(edge_u8);
+    out_norm_pos = np;
     return true;
 }
 

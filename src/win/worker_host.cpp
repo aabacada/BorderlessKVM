@@ -182,6 +182,8 @@ private:
     std::vector<std::string> active_local_offer_paths_;
     uint64_t active_remote_offer_id_ = 0;
     uint64_t active_remote_offer_peer_ = 0;
+    std::atomic<bool> has_remote_file_offer_{false};
+    std::atomic<DWORD> enter_focus_tick_{0};
 
     Point2D saved_cursor_pos_{};
     std::atomic<uint64_t> last_snap_tick_{0};
@@ -584,11 +586,8 @@ void WorkerHost::SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm
     saved_cursor_pos_ = GetCursorPosPoint();
     engine_.EnterControllingRemote(target_id);
 
-    ByteWriter w;
-    w.WriteU64(c.machine_id);
-    w.WriteU8(static_cast<uint8_t>(OppositeEdge(exit_edge)));
-    w.WriteF64(norm_pos);
-    mesh_.SendControl(target_id, MsgType::FocusEnter, w.Data().data(), w.Data().size());
+    auto body = EncodeFocusMsg(OppositeEdge(exit_edge), norm_pos);
+    mesh_.SendControl(target_id, MsgType::FocusEnter, body.data(), body.size());
     SendSnapshot();
 }
 
@@ -694,14 +693,14 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::FocusEnter: {
-            ByteReader r(body, len);
-            uint64_t from_id = 0;
-            uint8_t edge_u8 = 0;
+            Edge entry_edge = Edge::Left;
             double norm_pos = 0.5;
-            if (!r.ReadU64(from_id) || !r.ReadU8(edge_u8) || !r.ReadF64(norm_pos)) break;
+            if (!DecodeFocusMsg(body, len, entry_edge, norm_pos)) break;
             local_screen_ = GetVirtualScreenRect();
-            Point2D pt = MapEntryPosition(local_screen_, static_cast<Edge>(edge_u8), norm_pos);
+            Point2D pt = MapEntryPosition(local_screen_, entry_edge, norm_pos);
+            SetCursorPos(pt.x, pt.y);
             InjectMouseMoveAbs(pt.x, pt.y);
+            enter_focus_tick_.store(GetTickCount());
             engine_.EnterControlledByRemote(peer_id);
             if (c.show_focus_glow && !on_secure_desktop_.load()) {
                 ipc_.Send(IpcType::FocusGlow, nullptr, 0);
@@ -718,25 +717,22 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             break;
         }
         case MsgType::FocusSwitch: {
-            ByteReader r(body, len);
-            uint64_t from_id = 0;
-            uint8_t exit_u8 = 0;
+            Edge exit_edge = Edge::Left;
             double norm_pos = 0.5;
-            if (!r.ReadU64(from_id) || !r.ReadU8(exit_u8) || !r.ReadF64(norm_pos)) break;
-            Edge exit_edge = static_cast<Edge>(exit_u8);
-            if (from_id == c.machine_id) {
+            if (!DecodeFocusMsg(body, len, exit_edge, norm_pos)) break;
+            std::optional<uint64_t> next_id;
+            {
+                std::lock_guard<std::mutex> lk(layout_mutex_);
+                next_id = layout_.FindNeighbor(peer_id, exit_edge, GetOnlineIncludingSelf());
+            }
+            if (next_id && *next_id == c.machine_id) {
                 ReturnToLocal();
-            } else {
-                uint64_t prev_target = engine_.GetTargetId();
-                if (prev_target != 0 && prev_target != from_id) {
-                    mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
-                }
-                engine_.EnterControllingRemote(from_id);
-                ByteWriter w;
-                w.WriteU64(c.machine_id);
-                w.WriteU8(static_cast<uint8_t>(OppositeEdge(exit_edge)));
-                w.WriteF64(norm_pos);
-                mesh_.SendControl(from_id, MsgType::FocusEnter, w.Data().data(), w.Data().size());
+            } else if (next_id && *next_id != peer_id) {
+                mesh_.SendControl(peer_id, MsgType::ReleaseAllKeys, nullptr, 0);
+                mesh_.SendControl(peer_id, MsgType::FocusLeave, nullptr, 0);
+                engine_.EnterControllingRemote(*next_id);
+                auto fe = EncodeFocusMsg(OppositeEdge(exit_edge), norm_pos);
+                mesh_.SendControl(*next_id, MsgType::FocusEnter, fe.data(), fe.size());
                 SendSnapshot();
             }
             break;
@@ -746,6 +742,13 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             ByteReader r(body, len);
             int32_t dx = 0, dy = 0;
             if (!r.ReadI32(dx) || !r.ReadI32(dy)) break;
+
+            // Drop anomalous single-frame warp spikes right after entering ControlledByRemote
+            DWORD since_enter = GetTickCount() - enter_focus_tick_.load();
+            if (since_enter < 120 &&
+                (std::abs(dx) > local_screen_.width / 4 || std::abs(dy) > local_screen_.height / 4)) {
+                break;
+            }
 
             ScreenRect ctrl_sr = GetPeerScreen(peer_id);
             ApplyMouseSensitivity(dx, dy, ctrl_sr, local_screen_, c.auto_mouse_sensitivity, c.mouse_sensitivity_pct);
@@ -764,11 +767,8 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                     neighbor = layout_.FindNeighbor(c.machine_id, ec.edge, GetOnlineIncludingSelf());
                 }
                 if (neighbor.has_value()) {
-                    ByteWriter w;
-                    w.WriteU64(*neighbor);
-                    w.WriteU8(static_cast<uint8_t>(ec.edge));
-                    w.WriteF64(ec.norm_pos);
-                    mesh_.SendControl(peer_id, MsgType::FocusSwitch, w.Data().data(), w.Data().size());
+                    auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
+                    mesh_.SendControl(peer_id, MsgType::FocusSwitch, fs.data(), fs.size());
                     engine_.ReturnToLocal();
                     ReleaseRemoteAndLocalKeys();
                     SendSnapshot();
@@ -831,6 +831,7 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 active_remote_offer_id_ = oid;
                 active_remote_offer_peer_ = peer_id;
             }
+            has_remote_file_offer_ = true;
             ByteWriter w;
             w.WriteU64(peer_id);
             w.WriteBytes(body, len);
@@ -839,6 +840,7 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
         }
         case MsgType::FileClipClear: {
             if (on_secure_desktop_.load()) break;
+            has_remote_file_offer_ = false;
             ipc_.Send(IpcType::FileClipClearRemote, nullptr, 0);
             break;
         }
@@ -983,7 +985,16 @@ void WorkerHost::HandleIpcMessage(IpcType type, const uint8_t* data, size_t len)
             mesh_.BroadcastControl(MsgType::FileClipClear, nullptr, 0);
             break;
         }
+        case IpcType::SetRemoteOfferActive: {
+            ByteReader r(data, len);
+            uint8_t active = 0;
+            if (r.ReadU8(active)) {
+                has_remote_file_offer_ = (active != 0);
+            }
+            break;
+        }
         case IpcType::FileClipRequestPull: {
+            has_remote_file_offer_ = false;
             ByteReader r(data, len);
             uint64_t oid = 0, peer_id = 0;
             if (!r.ReadU64(oid) || !r.ReadU64(peer_id)) break;
@@ -1255,6 +1266,11 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
     };
     cb.on_hotkey_action = [this](int cmd) {
         ExecuteHotkey(cmd);
+    };
+    cb.on_local_paste_key = [this]() -> bool {
+        if (!has_remote_file_offer_.load() || on_secure_desktop_.load()) return false;
+        ipc_.Send(IpcType::PasteKeyPressed, nullptr, 0);
+        return true;
     };
 
     hook.Start(hinst_, cb);
