@@ -42,6 +42,7 @@ enum class IpcType : uint16_t {
     TransferComplete = 43,
     CancelTransfer = 44,
     RemotePullCanceled = 45,
+    SendFilesToPeer = 46,
 
     FocusGlow = 50,
 };

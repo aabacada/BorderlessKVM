@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 
 !define APP_NAME "无界键鼠"
 !define APP_NAME_EN "BorderlessKVM"
-!define APP_VERSION "1.2.3"
+!define APP_VERSION "1.2.4"
 !define APP_PUBLISHER "BorderlessKVM"
 !define APP_EXE "BorderlessKVM.exe"
 !define SVC_NAME "BorderlessKVMService"
@@ -127,6 +127,10 @@ Section "Uninstall"
   nsExec::Exec 'netsh advfirewall firewall delete rule name="BorderlessKVM TCP"'
 
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME_EN}"
+  ${ForEach} $0 0 7 + 1
+    DeleteRegKey HKCU "Software\Classes\*\shell\BorderlessKVM_Send_$0"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\BorderlessKVM_Send_$0"
+  ${Next}
   DeleteRegKey HKLM "${UNINST_KEY}"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"

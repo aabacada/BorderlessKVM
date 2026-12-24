@@ -90,14 +90,24 @@ std::string GetClipCacheDirUtf8() {
     return WideToUtf8(p);
 }
 
-std::string GetDefaultReceiveDirUtf8() {
-    wchar_t path[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, path))) {
-        std::wstring p = path;
-        p += L"\\\u8DE8\u5C4F\u63A5\u6536\u6587\u4EF6"; // 跨屏接收文件
-        return WideToUtf8(p);
+std::string GetPasteStageDirUtf8() {
+    wchar_t tmp[MAX_PATH] = {};
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    std::wstring base = (n > 0) ? std::wstring(tmp, n) : std::wstring(L".\\");
+    wchar_t long_buf[MAX_PATH] = {};
+    DWORD ln = GetLongPathNameW(base.c_str(), long_buf, MAX_PATH);
+    if (ln > 0 && ln < MAX_PATH) {
+        base.assign(long_buf, ln);
     }
-    return "received_files";
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base.push_back(L'\\');
+    std::wstring p = base + L"BorderlessKVM\\PasteStage";
+    CreateDirectoryW((base + L"BorderlessKVM").c_str(), nullptr);
+    CreateDirectoryW(p.c_str(), nullptr);
+    return WideToUtf8(p);
+}
+
+std::string GetDefaultReceiveDirUtf8() {
+    return GetClipCacheDirUtf8();
 }
 
 } // namespace win

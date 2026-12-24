@@ -86,7 +86,7 @@ struct AppConfig {
     bool auto_start = false;
     uint64_t layout_version = 0;
     bool show_focus_glow = true;
-    int mouse_sensitivity_pct = 100; // 50..200
+    std::string receive_dir;
 };
 
 struct FileClipOfferInfo {

@@ -61,18 +61,6 @@ bool IsSecureDesktopName(const std::string& name) {
     return lower != "default";
 }
 
-void ApplyMouseSensitivity(int32_t& dx, int32_t& dy, int pct) {
-    double scale = static_cast<double>(std::clamp(pct, 50, 200)) / 100.0;
-    if (std::abs(scale - 1.0) > 0.01) {
-        int32_t ndx = static_cast<int32_t>(std::llround(static_cast<double>(dx) * scale));
-        int32_t ndy = static_cast<int32_t>(std::llround(static_cast<double>(dy) * scale));
-        if (dx != 0 && ndx == 0) ndx = (dx > 0) ? 1 : -1;
-        if (dy != 0 && ndy == 0) ndy = (dy > 0) ? 1 : -1;
-        dx = ndx;
-        dy = ndy;
-    }
-}
-
 std::string JoinStrings(const std::vector<std::string>& v, const std::string& sep) {
     std::string s;
     for (size_t i = 0; i < v.size(); ++i) {
@@ -131,7 +119,8 @@ private:
     std::mutex cfg_mutex_;
     AppConfig cfg_;
     std::string config_path_;
-    std::string user_clip_cache_dir_;
+    std::string user_receive_dir_;
+    std::string user_paste_stage_dir_;
     crypto::Key32 master_key_{};
     ScreenRect local_screen_;
     std::string last_ips_key_;
@@ -412,7 +401,7 @@ void WorkerHost::CtrlThreadLoop() {
             RestartNetwork();
         } else if (cmd.kind == CtrlCmdKind::UpdateConfig) {
             ByteReader r(cmd.payload.data(), cmd.payload.size());
-            std::string name, key_str, clip_cache_dir;
+            std::string name, key_str, receive_dir, paste_stage_dir;
             uint16_t udp_port = kDefaultUdpPort, tcp_port = kDefaultTcpPort;
             uint8_t mode_u8 = 0;
             uint64_t layout_ver = 0;
@@ -421,7 +410,6 @@ void WorkerHost::CtrlThreadLoop() {
             uint32_t manual_cnt = 0;
             std::vector<std::string> manuals;
             uint8_t enable_sh = 1, share_txt = 1, share_img = 1, share_files = 1, show_glow = 1;
-            int32_t sens_pct = 100;
 
             if (!r.ReadString(name, 256) || !r.ReadString(key_str, 256) ||
                 !r.ReadU16(udp_port) || !r.ReadU16(tcp_port) ||
@@ -441,8 +429,8 @@ void WorkerHost::CtrlThreadLoop() {
                 manuals.push_back(mp);
             }
             if (!r.ReadU8(enable_sh) || !r.ReadU8(share_txt) || !r.ReadU8(share_img) ||
-                !r.ReadU8(share_files) || !r.ReadU8(show_glow) || !r.ReadI32(sens_pct) ||
-                !r.ReadString(clip_cache_dir, 1024)) {
+                !r.ReadU8(share_files) || !r.ReadU8(show_glow) ||
+                !r.ReadString(receive_dir, 1024) || !r.ReadString(paste_stage_dir, 1024)) {
                 continue;
             }
 
@@ -469,9 +457,12 @@ void WorkerHost::CtrlThreadLoop() {
                 cfg_.share_clipboard_image = (share_img != 0);
                 cfg_.share_files = (share_files != 0);
                 cfg_.show_focus_glow = (show_glow != 0);
-                cfg_.mouse_sensitivity_pct = std::clamp(sens_pct, 50, 200);
-                if (!clip_cache_dir.empty()) {
-                    user_clip_cache_dir_ = clip_cache_dir;
+                if (!receive_dir.empty()) {
+                    cfg_.receive_dir = receive_dir;
+                    user_receive_dir_ = receive_dir;
+                }
+                if (!paste_stage_dir.empty()) {
+                    user_paste_stage_dir_ = paste_stage_dir;
                 }
                 if (need_restart) {
                     master_key_ = crypto::DeriveMasterKey(cfg_.security_key);
@@ -561,6 +552,14 @@ void WorkerHost::ReturnToLocal(const Point2D* explicit_restore) {
 
 bool WorkerHost::SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos) {
     if (target_id == 0) return false;
+    if (engine_.GetFocusMode() == FocusMode::ControlledByRemote) {
+        uint64_t old_ctrl = engine_.GetControllerId();
+        if (old_ctrl != 0 && old_ctrl != target_id) {
+            mesh_.SendControl(old_ctrl, MsgType::ReleaseAllKeys, nullptr, 0);
+            mesh_.SendControl(old_ctrl, MsgType::FocusLeave, nullptr, 0);
+        }
+        ReleaseRemoteAndLocalKeys();
+    }
     saved_cursor_pos_ = GetCursorPosPoint();
     engine_.EnterControllingRemote(target_id);
 
@@ -638,9 +637,12 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             enter_focus_tick_.store(GetTickCount());
             entry_edge_.store(static_cast<uint8_t>(entry_edge));
             FocusMode prev = engine_.EnterControlledByRemoteEx(peer_id);
-            if (prev == FocusMode::ControllingRemote) {
+            {
                 std::lock_guard<std::mutex> lk(hook_mutex_);
-                if (active_hook_) active_hook_->RequestCancelCapture();
+                if (active_hook_) {
+                    if (prev == FocusMode::ControllingRemote) active_hook_->RequestCancelCapture();
+                    active_hook_->NotifyRemoteFocusEntered();
+                }
             }
             if (c.show_focus_glow && !on_secure_desktop_.load()) {
                 ipc_.Send(IpcType::FocusGlow, nullptr, 0);
@@ -690,6 +692,11 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             int32_t dx = 0, dy = 0;
             if (!r.ReadI32(dx) || !r.ReadI32(dy)) break;
 
+            {
+                std::lock_guard<std::mutex> lk(hook_mutex_);
+                if (active_hook_) active_hook_->NotifyRemoteInputActivity();
+            }
+
             ScreenRect local_sr = GetVirtualScreenRect();
             local_screen_ = local_sr;
 
@@ -699,8 +706,6 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 (std::abs(dx) > local_sr.width / 4 || std::abs(dy) > local_sr.height / 4)) {
                 break;
             }
-
-            ApplyMouseSensitivity(dx, dy, c.mouse_sensitivity_pct);
 
             POINT cur{};
             if (GetCursorPos(&cur)) {
@@ -734,6 +739,10 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             ByteReader r(body, len);
             uint8_t btn = 0, down = 0;
             if (!r.ReadU8(btn) || !r.ReadU8(down)) break;
+            {
+                std::lock_guard<std::mutex> lk(hook_mutex_);
+                if (active_hook_) active_hook_->NotifyRemoteInputActivity();
+            }
             InjectMouseButton(static_cast<MouseButtonKind>(btn), down != 0);
             break;
         }
@@ -743,6 +752,10 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             int32_t delta = 0;
             uint8_t horiz = 0;
             if (!r.ReadI32(delta) || !r.ReadU8(horiz)) break;
+            {
+                std::lock_guard<std::mutex> lk(hook_mutex_);
+                if (active_hook_) active_hook_->NotifyRemoteInputActivity();
+            }
             InjectMouseWheel(delta, horiz != 0);
             break;
         }
@@ -752,6 +765,10 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             uint16_t vk = 0, scan = 0;
             uint8_t is_up = 0, is_ext = 0;
             if (!r.ReadU16(vk) || !r.ReadU16(scan) || !r.ReadU8(is_up) || !r.ReadU8(is_ext)) break;
+            {
+                std::lock_guard<std::mutex> lk(hook_mutex_);
+                if (active_hook_) active_hook_->NotifyRemoteInputActivity();
+            }
             if (engine_.TrackRemoteKeyAndCheckPaste(peer_id, vk, is_up != 0)) {
                 if (has_remote_file_offer_.load() && c.share_files && !on_secure_desktop_.load()) {
                     ipc_.Send(IpcType::PasteKeyPressed, nullptr, 0);
@@ -853,13 +870,25 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
         }
         case MsgType::FileTransferStart: {
             if (on_secure_desktop_.load()) break;
+            ByteReader hr(body, len);
+            uint64_t htid = 0;
+            uint8_t mode_u8 = 0;
+            bool is_clip_paste = (hr.ReadU64(htid) && hr.ReadU8(mode_u8) && mode_u8 == 0);
             std::string dir;
             {
                 std::lock_guard<std::mutex> lk(cfg_mutex_);
-                dir = user_clip_cache_dir_;
+                if (is_clip_paste) {
+                    dir = user_paste_stage_dir_;
+                } else {
+                    dir = !user_receive_dir_.empty() ? user_receive_dir_ : cfg_.receive_dir;
+                }
             }
-            if (dir.empty()) dir = GetClipCacheDirUtf8();
-            CleanupDirectoryContents(dir);
+            if (is_clip_paste) {
+                if (dir.empty()) dir = GetPasteStageDirUtf8();
+                CleanupDirectoryContents(dir);
+            } else {
+                if (dir.empty()) dir = GetDefaultReceiveDirUtf8();
+            }
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
         }
@@ -981,6 +1010,49 @@ void WorkerHost::HandleIpcMessage(IpcType type, const uint8_t* data, size_t len)
                 file_sender_.Cancel(htid);
                 file_receiver_.CancelActive(htid);
             }
+            break;
+        }
+        case IpcType::SendFilesToPeer: {
+            if (on_secure_desktop_.load()) break;
+            ByteReader r(data, len);
+            uint64_t peer_id = 0;
+            uint8_t mode_u8 = 1;
+            uint32_t cnt = 0;
+            if (!r.ReadU64(peer_id) || !r.ReadU8(mode_u8) || !r.ReadU32(cnt) || cnt == 0 || cnt > 4096) break;
+            std::vector<std::string> paths;
+            for (uint32_t i = 0; i < cnt; ++i) {
+                std::string p;
+                if (!r.ReadString(p, 4096)) break;
+                if (!p.empty()) paths.push_back(std::move(p));
+            }
+            if (paths.empty()) break;
+            FileTransferMode fmode = (mode_u8 == 0) ? FileTransferMode::ClipPaste : FileTransferMode::DragDrop;
+            uint64_t htid = crypto::RandomUint64();
+            std::thread([this, htid, peer_id, fmode, paths]() {
+                file_sender_.SendFiles(
+                    htid, peer_id, fmode, paths,
+                    [this, peer_id](MsgType mt, const uint8_t* b, size_t l) {
+                        return mesh_.SendData(peer_id, mt, b, l);
+                    },
+                    [this](const FileTransferProgress& p) {
+                        ByteWriter pw;
+                        pw.WriteU64(p.transfer_id);
+                        pw.WriteU64(p.peer_id);
+                        pw.WriteU8(p.is_sending ? 1 : 0);
+                        pw.WriteU8(static_cast<uint8_t>(p.mode));
+                        pw.WriteString(p.current_name);
+                        pw.WriteU64(p.bytes_done);
+                        pw.WriteU64(p.total_bytes);
+                        pw.WriteU32(p.files_done);
+                        pw.WriteU32(p.total_files);
+                        pw.WriteF64(p.bytes_per_sec);
+                        pw.WriteU8(p.finished ? 1 : 0);
+                        pw.WriteU8(p.canceled ? 1 : 0);
+                        pw.WriteU8(p.failed ? 1 : 0);
+                        pw.WriteString(p.error_message);
+                        ipc_.Send(IpcType::TransferProgress, pw.Data().data(), pw.Data().size());
+                    });
+            }).detach();
             break;
         }
         default:
@@ -1177,6 +1249,15 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
     };
     cb.on_emergency_escape = [this]() {
         ReturnToLocal();
+    };
+    cb.on_local_reclaim_from_remote = [this]() {
+        uint64_t ctrl = engine_.GetControllerId();
+        if (ctrl != 0 && engine_.ReturnToLocalIfControlledBy(ctrl)) {
+            mesh_.SendControl(ctrl, MsgType::ReleaseAllKeys, nullptr, 0);
+            mesh_.SendControl(ctrl, MsgType::FocusLeave, nullptr, 0);
+            ReleaseRemoteAndLocalKeys();
+            SendSnapshot();
+        }
     };
     cb.on_local_paste_key = [this]() -> bool {
         if (!has_remote_file_offer_.load() || on_secure_desktop_.load()) return false;

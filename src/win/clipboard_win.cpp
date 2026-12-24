@@ -229,7 +229,7 @@ bool ClipboardMonitor::SetImageDib(const std::vector<uint8_t>& dib_bytes) {
     return true;
 }
 
-bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) {
+bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8, bool prefer_move) {
     if (!hwnd_ || paths_utf8.empty()) return false;
     HGLOBAL mem = BuildHDropGlobal(paths_utf8);
     if (!mem) return false;
@@ -252,7 +252,7 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
         if (eff) {
             auto* dst = static_cast<DWORD*>(GlobalLock(eff));
             if (dst) {
-                *dst = DROPEFFECT_COPY;
+                *dst = prefer_move ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
                 GlobalUnlock(eff);
                 if (!SetClipboardData(drop_effect_fmt_, eff)) {
                     GlobalFree(eff);

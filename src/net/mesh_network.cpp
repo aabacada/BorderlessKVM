@@ -130,6 +130,11 @@ void MeshNetwork::Stop() {
     }
     for (auto& c : all) c->Shutdown();
     all.clear();
+    {
+        std::lock_guard<std::mutex> lock(connecting_mutex_);
+        connecting_ids_.clear();
+        asymmetric_seen_at_.clear();
+    }
 }
 
 void MeshNetwork::UpdateLocalScreen(const ScreenRect& screen) {
@@ -365,10 +370,25 @@ void MeshNetwork::ConnectToPeer(const std::string& host, uint16_t port, uint64_t
     if (!running_.load()) return;
     if (expected_id != 0) {
         if (expected_id == local_id_) return;
-        if (IsPeerConnected(expected_id)) return;
-        // Tie-break: if both machines see each other, prefer smaller ID dialing
-        if (local_id_ > expected_id) return;
+        if (IsPeerConnected(expected_id)) {
+            std::lock_guard<std::mutex> lock(connecting_mutex_);
+            asymmetric_seen_at_.erase(expected_id);
+            return;
+        }
         std::lock_guard<std::mutex> lock(connecting_mutex_);
+        // Tie-break: prefer smaller ID dialing first, but allow larger ID fallback after 3s
+        // in case UDP broadcast only succeeded in one direction.
+        if (local_id_ > expected_id) {
+            auto now = std::chrono::steady_clock::now();
+            auto it = asymmetric_seen_at_.find(expected_id);
+            if (it == asymmetric_seen_at_.end()) {
+                asymmetric_seen_at_[expected_id] = now;
+                return;
+            }
+            if (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() < 3) {
+                return;
+            }
+        }
         if (connecting_ids_[expected_id]) return;
         connecting_ids_[expected_id] = true;
     }
@@ -487,7 +507,7 @@ void MeshNetwork::ConnectionRecvLoop(std::shared_ptr<Connection> conn) {
     std::vector<uint8_t> raw;
     std::vector<uint8_t> body;
 
-    const int recv_timeout_ms = (conn->channel_type == ChannelType::Control) ? 7500 : 0;
+    const int recv_timeout_ms = (conn->channel_type == ChannelType::Control) ? 5000 : 0;
 
     while (running_.load() && conn->alive.load()) {
         SocketHandle s = conn->sock.load();

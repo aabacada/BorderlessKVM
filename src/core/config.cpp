@@ -106,8 +106,6 @@ void EnsureConfigDefaults(AppConfig& cfg, const std::string& default_machine_nam
     if (cfg.security_key.size() < 4) cfg.security_key = crypto::GenerateSecurityKey(16);
     if (cfg.udp_port == 0) cfg.udp_port = kDefaultUdpPort;
     if (cfg.tcp_port == 0) cfg.tcp_port = kDefaultTcpPort;
-    if (cfg.mouse_sensitivity_pct < 50) cfg.mouse_sensitivity_pct = 50;
-    if (cfg.mouse_sensitivity_pct > 200) cfg.mouse_sensitivity_pct = 200;
     if (std::find(cfg.layout_order.begin(), cfg.layout_order.end(), cfg.machine_id) == cfg.layout_order.end()) {
         cfg.layout_order.insert(cfg.layout_order.begin(), cfg.machine_id);
     }
@@ -184,8 +182,8 @@ bool LoadConfig(const std::string& path_utf8, AppConfig& cfg) {
             try { cfg.layout_version = std::stoull(val); } catch (...) {}
         } else if (key == "show_focus_glow") {
             cfg.show_focus_glow = ParseBool(val, cfg.show_focus_glow);
-        } else if (key == "mouse_sensitivity_pct") {
-            try { cfg.mouse_sensitivity_pct = std::stoi(val); } catch (...) {}
+        } else if (key == "receive_dir") {
+            cfg.receive_dir = val;
         }
     }
     return true;
@@ -227,7 +225,7 @@ bool SaveConfig(const std::string& path_utf8, const AppConfig& cfg) {
     oss << "start_minimized=" << (cfg.start_minimized ? 1 : 0) << "\n";
     oss << "auto_start=" << (cfg.auto_start ? 1 : 0) << "\n";
     oss << "show_focus_glow=" << (cfg.show_focus_glow ? 1 : 0) << "\n";
-    oss << "mouse_sensitivity_pct=" << cfg.mouse_sensitivity_pct << "\n";
+    oss << "receive_dir=" << cfg.receive_dir << "\n";
 
     std::string data = oss.str();
     size_t written = std::fwrite(data.data(), 1, data.size(), f);

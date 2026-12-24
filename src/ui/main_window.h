@@ -37,6 +37,7 @@ public:
     int RunMessageLoop();
 
     static const wchar_t* WindowClassName() { return L"BorderlessKVMMainWindow"; }
+    static constexpr ULONG_PTR kCopyDataSendToPeer = 0x424B564Du;
 
 private:
     enum class NetCmdKind {
@@ -84,6 +85,7 @@ private:
     // Core message & input dispatch (standalone)
     void HandleNetworkMessage(uint64_t peer_id, ChannelType ch, MsgType type, const uint8_t* body, size_t len);
     bool HandleLocalEdgeCross(Edge edge, double norm_pos);
+    void ReclaimLocalControlFromRemote();
     void LeaveRemoteControlAndRestore(const Point2D& restore_pos, bool notify_peer);
     void HandleEmergencyEscape();
     void LockAllMachines();
@@ -109,6 +111,7 @@ private:
 
     // UI actions
     void OnCommand(int id, int code, HWND ctrl);
+    void BrowseReceiveDir();
     void CopyTextToClipboardSimple(const std::string& text_utf8);
     void StartProbeAsync(const std::string& spec);
     void CheckNetworkChange();
@@ -116,6 +119,7 @@ private:
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
     HICON app_icon_ = nullptr;
+    HICON tray_icon_ = nullptr;
     HFONT font_ = nullptr;
     HWND tab_ctrl_ = nullptr;
     int current_tab_ = 0;
@@ -138,8 +142,7 @@ private:
     HWND chk_clip_image_ = nullptr;
     HWND chk_clip_files_ = nullptr;
     HWND chk_focus_glow_ = nullptr;
-    HWND slider_sens_ = nullptr;
-    HWND lbl_sens_val_ = nullptr;
+    HWND edit_recv_dir_ = nullptr;
     HWND chk_autostart_ = nullptr;
     HWND lbl_service_state_ = nullptr;
     HWND btn_svc_install_ = nullptr;
@@ -244,6 +247,7 @@ private:
     // Background file-send threads
     std::mutex send_threads_mutex_;
     std::vector<std::thread> send_threads_;
+    std::unordered_map<uint64_t, std::vector<std::string>> pending_send_batches_;
 };
 
 } // namespace ui

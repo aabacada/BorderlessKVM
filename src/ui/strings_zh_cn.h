@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.3";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.4";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";
@@ -32,7 +32,9 @@ inline constexpr const char* kChkClipText = "共享剪贴板纯文本";
 inline constexpr const char* kChkClipImage = "共享剪贴板图片 / 截图";
 inline constexpr const char* kChkClipFiles = "启用跨机文件按需复制粘贴（粘贴时才传输文件）";
 inline constexpr const char* kChkFocusGlow = "焦点切换进入本机时显示红色边框高亮提示（1秒）";
-inline constexpr const char* kManualSensLabel = "鼠标灵敏度倍率：";
+inline constexpr const char* kTransferDirLabel = "跨机文件传输目录（右键“传送到本机”接收位置）：";
+inline constexpr const char* kBtnBrowse = "浏览...";
+inline constexpr const char* kBtnOpenDir = "打开目录";
 inline constexpr const char* kChkAutoStart = "开机自动启动（最小化到系统托盘）";
 inline constexpr const char* kBtnRunAdmin = "以管理员身份重新启动";
 inline constexpr const char* kAdminYes = "当前权限：管理员（可操作管理员窗口）";
@@ -63,6 +65,7 @@ inline constexpr const char* kTrayResume = "恢复跨屏共享";
 inline constexpr const char* kTrayLockAll = "锁定所有电脑";
 inline constexpr const char* kTrayPasteRemote = "粘贴/拉取远端剪贴板文件";
 inline constexpr const char* kTrayReconnect = "重新连接所有设备";
+inline constexpr const char* kTrayOpenRecv = "打开跨机传输目录";
 inline constexpr const char* kTrayRunAdmin = "以管理员身份重新启动";
 inline constexpr const char* kTrayExit = "退出无界键鼠";
 

@@ -28,7 +28,7 @@ public:
 
     bool SetTextUtf8(const std::string& text_utf8);
     bool SetImageDib(const std::vector<uint8_t>& dib_bytes);
-    bool SetFilesUtf8(const std::vector<std::string>& paths_utf8);
+    bool SetFilesUtf8(const std::vector<std::string>& paths_utf8, bool prefer_move = false);
 
     // Places ONLY a private clipboard format (BorderlessKVM_FileOffer) instead of CF_HDROP=NULL.
     // This completely prevents Win11 Clipboard History (cbdhsvc), Explorer, AV, and IMEs from

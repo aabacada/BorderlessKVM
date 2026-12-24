@@ -12,6 +12,7 @@ std::string GetMachineConfigPathUtf8();
 std::string GetLegacyUserConfigPathUtf8();
 void MigrateLegacyConfigIfNeeded();
 std::string GetClipCacheDirUtf8();
+std::string GetPasteStageDirUtf8();
 std::string GetDefaultReceiveDirUtf8();
 
 } // namespace win

@@ -34,7 +34,7 @@ jobs:
         with:
           name: BorderlessKVM-Windows
           path: |
-            dist/BorderlessKVM-Setup-1.2.3.exe
+            dist/BorderlessKVM-Setup-1.2.4.exe
             dist/BorderlessKVM-x64.exe
             dist/BorderlessKVM-x86.exe
 
@@ -43,6 +43,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/BorderlessKVM-Setup-1.2.3.exe
+            dist/BorderlessKVM-Setup-1.2.4.exe
             dist/BorderlessKVM-x64.exe
             dist/BorderlessKVM-x86.exe

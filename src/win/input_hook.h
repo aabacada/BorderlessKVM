@@ -28,6 +28,9 @@ struct HookCallbacks {
     // Return true to swallow the paste key (e.g. when starting an on-demand remote file pull).
     std::function<bool()> on_local_paste_key;
 
+    // Called when local physical mouse input reclaims control from ControlledByRemote
+    std::function<void()> on_local_reclaim_from_remote;
+
     // Query current state
     std::function<bool()> is_sharing_enabled;
     std::function<bool()> is_controlling_remote;
@@ -46,6 +49,8 @@ public:
     void RequestBeginCapture();
     void RequestEndCapture(const Point2D& restore_pos);
     void RequestCancelCapture();
+    void NotifyRemoteFocusEntered();
+    void NotifyRemoteInputActivity();
 
     // Direct owner-thread versions (prefer Request* when called cross-thread or from WH_MOUSE_LL).
     void BeginCaptureCursor();
@@ -89,6 +94,9 @@ private:
     std::atomic<bool> raw_input_ok_{false};
     std::atomic<DWORD> cooldown_until_tick_{0};
     std::atomic<DWORD> capture_start_tick_{0};
+    std::atomic<DWORD> remote_enter_tick_{0};
+    std::atomic<DWORD> last_remote_inject_tick_{0};
+    std::atomic<int32_t> reclaim_motion_accum_{0};
     std::atomic<DWORD> last_mouse_hook_error_{0};
     std::atomic<DWORD> last_kbd_hook_error_{0};
     std::mutex pending_mutex_;

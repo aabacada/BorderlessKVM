@@ -5,6 +5,7 @@
 #include "net/socket_util.h"
 #include "ui/resource.h"
 #include "ui/strings_zh_cn.h"
+#include "win/context_menu.h"
 #include "win/dpi.h"
 #include "win/input_inject.h"
 #include "win/service_win.h"
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <commctrl.h>
+#include <shlobj.h>
 
 namespace bkvm {
 namespace ui {
@@ -38,7 +40,8 @@ enum CtrlId {
     ID_CHK_CLIP_IMAGE,
     ID_CHK_CLIP_FILES,
     ID_CHK_FOCUS_GLOW,
-    ID_SLIDER_SENS,
+    ID_BTN_BROWSE_RECV,
+    ID_BTN_OPEN_RECV,
     ID_CHK_AUTOSTART,
     ID_BTN_SVC_INSTALL,
     ID_BTN_SVC_START,
@@ -59,6 +62,7 @@ enum CtrlId {
 };
 
 constexpr UINT_PTR kTimerRefresh = 10;
+constexpr UINT_PTR kTimerSendBatch = 11;
 
 std::string JoinIps(const std::vector<std::string>& ips) {
     if (ips.empty()) return "127.0.0.1";
@@ -84,18 +88,6 @@ bool IsPathInsideDir(const std::string& path_utf8, const std::string& dir_utf8) 
     return p.size() == d.size() || p[d.size()] == '\\';
 }
 
-void ApplyMouseSensitivity(int32_t& dx, int32_t& dy, int pct) {
-    double scale = static_cast<double>(std::clamp(pct, 50, 200)) / 100.0;
-    if (std::abs(scale - 1.0) > 0.01) {
-        int32_t ndx = static_cast<int32_t>(std::llround(static_cast<double>(dx) * scale));
-        int32_t ndy = static_cast<int32_t>(std::llround(static_cast<double>(dy) * scale));
-        if (dx != 0 && ndx == 0) ndx = (dx > 0) ? 1 : -1;
-        if (dy != 0 && ndy == 0) ndy = (dy > 0) ? 1 : -1;
-        dx = ndx;
-        dy = ndy;
-    }
-}
-
 std::string FormatSizeZh(uint64_t bytes) {
     char buf[64];
     if (bytes >= 1024ULL * 1024 * 1024) {
@@ -114,6 +106,7 @@ std::string FormatSizeZh(uint64_t bytes) {
 
 MainWindow::~MainWindow() {
     shutting_down_ = true;
+    win::ClearExplorerContextMenu();
     StopHookThread();
     clipboard_.Stop();
     file_sender_.CancelAll();
@@ -131,6 +124,10 @@ MainWindow::~MainWindow() {
     focus_overlay_.Destroy();
     progress_popup_.Destroy();
     tray_.Destroy();
+    if (tray_icon_) {
+        DestroyIcon(tray_icon_);
+        tray_icon_ = nullptr;
+    }
     if (font_) {
         DeleteObject(font_);
         font_ = nullptr;
@@ -153,14 +150,20 @@ void MainWindow::CreateFontScaled() {
 bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     hinst_ = hinst;
     app_icon_ = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE));
+    tray_icon_ = static_cast<HICON>(LoadImageW(
+        hinst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
 
-    // Clean ClipCache on startup
-    CleanupDirectoryContents(win::GetClipCacheDirUtf8());
+    // Clean PasteStage on startup
+    CleanupDirectoryContents(win::GetPasteStageDirUtf8());
 
     // Load config
     config_path_utf8_ = win::GetAppDataConfigPathUtf8();
     LoadConfig(config_path_utf8_, cfg_);
     EnsureConfigDefaults(cfg_, win::GetLocalComputerNameUtf8());
+    if (cfg_.receive_dir.empty()) {
+        cfg_.receive_dir = win::GetDefaultReceiveDirUtf8();
+    }
     cfg_.auto_start = win::IsAutoStartEnabled();
     SaveConfig(config_path_utf8_, cfg_);
 
@@ -176,7 +179,7 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hinst;
     wc.hIcon = app_icon_;
-    wc.hIconSm = app_icon_;
+    wc.hIconSm = tray_icon_ ? tray_icon_ : app_icon_;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = WindowClassName();
@@ -212,7 +215,7 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     });
 
     // Tray, focus overlay & progress popup
-    tray_.Create(hwnd_, app_icon_, WM_BKVM_TRAY, str::kAppName);
+    tray_.Create(hwnd_, tray_icon_ ? tray_icon_ : app_icon_, WM_BKVM_TRAY, str::kAppName);
     focus_overlay_.Create(hinst_);
     progress_popup_.Create(hinst_, font_);
     progress_popup_.SetCancelCallback([this](uint64_t tid, bool is_sending) {
@@ -363,15 +366,12 @@ void MainWindow::CreateControls() {
     chk_clip_files_ = make_ctrl(L"BUTTON", str::kChkClipFiles, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_CLIP_FILES, tab1_ctrls_); sy += sc(30);
     chk_focus_glow_ = make_ctrl(L"BUTTON", str::kChkFocusGlow, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_FOCUS_GLOW, tab1_ctrls_); sy += sc(34);
 
-    make_ctrl(L"STATIC", str::kManualSensLabel, SS_LEFT, ox, sy + sc(4), sc(126), sc(20), 0, tab1_ctrls_);
-    slider_sens_ = make_ctrl(TRACKBAR_CLASSW, "", TBS_HORZ | TBS_AUTOTICKS,
-                             ox + sc(130), sy, sc(240), sc(26), ID_SLIDER_SENS, tab1_ctrls_);
-    SendMessageW(slider_sens_, TBM_SETRANGE, TRUE, MAKELPARAM(50, 200));
-    SendMessageW(slider_sens_, TBM_SETTICFREQ, 25, 0);
-    SendMessageW(slider_sens_, TBM_SETPOS, TRUE, cfg_.mouse_sensitivity_pct);
-    lbl_sens_val_ = make_ctrl(L"STATIC", std::to_string(cfg_.mouse_sensitivity_pct) + "%",
-                              SS_LEFT, ox + sc(380), sy + sc(4), sc(60), sc(20), 0, tab1_ctrls_);
-    sy += sc(40);
+    make_ctrl(L"STATIC", str::kTransferDirLabel, SS_LEFT, ox, sy, content_w, sc(20), 0, tab1_ctrls_); sy += sc(22);
+    edit_recv_dir_ = make_ctrl(L"EDIT", cfg_.receive_dir, WS_BORDER | ES_AUTOHSCROLL | ES_READONLY,
+                               ox, sy, content_w - sc(188), sc(25), 0, tab1_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnBrowse, BS_PUSHBUTTON, ox + content_w - sc(180), sy - 1, sc(84), sc(27), ID_BTN_BROWSE_RECV, tab1_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnOpenDir, BS_PUSHBUTTON, ox + content_w - sc(88), sy - 1, sc(88), sc(27), ID_BTN_OPEN_RECV, tab1_ctrls_);
+    sy += sc(36);
 
     chk_autostart_ = make_ctrl(L"BUTTON", str::kChkAutoStart, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_AUTOSTART, tab1_ctrls_); sy += sc(36);
 
@@ -690,8 +690,8 @@ void MainWindow::PushConfigToService() {
     w.WriteU8(c.share_clipboard_image ? 1 : 0);
     w.WriteU8(c.share_files ? 1 : 0);
     w.WriteU8(c.show_focus_glow ? 1 : 0);
-    w.WriteI32(c.mouse_sensitivity_pct);
-    w.WriteString(win::GetClipCacheDirUtf8());
+    w.WriteString(c.receive_dir);
+    w.WriteString(win::GetPasteStageDirUtf8());
     ipc_.Send(win::IpcType::UpdateConfig, w.Data().data(), w.Data().size());
 }
 
@@ -792,7 +792,7 @@ void MainWindow::StartHookThread() {
         if (!hook_raw_ok_) {
             Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
         }
-        Logger::Instance().Info("无界键鼠 v1.2.3（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
+        Logger::Instance().Info("无界键鼠 v1.2.4（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
     }
 }
 
@@ -824,6 +824,9 @@ void MainWindow::HookThreadMain(std::atomic<bool>* stop_flag, std::atomic<DWORD>
     hcb.is_controlled_by_remote = [this]() { return engine_.GetFocusMode() == FocusMode::ControlledByRemote; };
     hcb.on_local_edge_cross = [this](Edge edge, double norm_pos) {
         return HandleLocalEdgeCross(edge, norm_pos);
+    };
+    hcb.on_local_reclaim_from_remote = [this]() {
+        ReclaimLocalControlFromRemote();
     };
     hcb.on_remote_mouse_rel = [this](int32_t dx, int32_t dy) {
         uint64_t tid = engine_.GetTargetId();
@@ -1112,6 +1115,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             if (!engine_.IsControlledBy(peer_id)) break;
             int32_t dx = 0, dy = 0;
             if (r.ReadI32(dx) && r.ReadI32(dy)) {
+                hook_.NotifyRemoteInputActivity();
                 ScreenRect local_sr = win::GetVirtualScreenRect();
                 // Drop anomalous single-frame warp spikes right after entering ControlledByRemote
                 DWORD since_enter = GetTickCount() - enter_focus_tick_.load();
@@ -1120,15 +1124,11 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                     break;
                 }
 
-                int sens_pct = 100;
                 uint64_t self_id = 0;
                 {
                     std::lock_guard<std::mutex> clk(cfg_mutex_);
-                    sens_pct = cfg_.mouse_sensitivity_pct;
                     self_id = cfg_.machine_id;
                 }
-
-                ApplyMouseSensitivity(dx, dy, sens_pct);
 
                 // Evaluate edge exit using UNCLAMPED (dx, dy)
                 POINT cur{};
@@ -1164,6 +1164,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             if (!engine_.IsControlledBy(peer_id)) break;
             double nx = 0.0, ny = 0.0;
             if (r.ReadF64(nx) && r.ReadF64(ny)) {
+                hook_.NotifyRemoteInputActivity();
                 ScreenRect vs = win::GetVirtualScreenRect();
                 int32_t x = vs.left + static_cast<int32_t>(nx * double(std::max(1, vs.width - 1)));
                 int32_t y = vs.top + static_cast<int32_t>(ny * double(std::max(1, vs.height - 1)));
@@ -1175,6 +1176,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             if (!engine_.IsControlledBy(peer_id)) break;
             uint8_t btn = 0, down = 0;
             if (r.ReadU8(btn) && r.ReadU8(down)) {
+                hook_.NotifyRemoteInputActivity();
                 win::InjectMouseButton(static_cast<MouseButtonKind>(btn), down != 0);
             }
             break;
@@ -1184,6 +1186,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             int32_t delta = 0;
             uint8_t horiz = 0;
             if (r.ReadI32(delta) && r.ReadU8(horiz)) {
+                hook_.NotifyRemoteInputActivity();
                 win::InjectMouseWheel(delta, horiz != 0);
             }
             break;
@@ -1193,6 +1196,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             uint16_t vk = 0, scan = 0;
             uint8_t is_up = 0, is_ext = 0;
             if (r.ReadU16(vk) && r.ReadU16(scan) && r.ReadU8(is_up) && r.ReadU8(is_ext)) {
+                hook_.NotifyRemoteInputActivity();
                 if (engine_.TrackRemoteKeyAndCheckPaste(peer_id, vk, is_up != 0)) {
                     bool share_files = false;
                     {
@@ -1228,6 +1232,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                     // Simultaneous crossing collision: cancel local cursor capture without moving away from entry pos.
                     hook_.RequestCancelCapture();
                 }
+                hook_.NotifyRemoteFocusEntered();
                 bool show_glow = false;
                 {
                     std::lock_guard<std::mutex> clk(cfg_mutex_);
@@ -1366,8 +1371,19 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             break;
         }
         case MsgType::FileTransferStart: {
-            std::string dir = win::GetClipCacheDirUtf8();
-            CleanupDirectoryContents(dir);
+            ByteReader hr(body, len);
+            uint64_t htid = 0;
+            uint8_t mode_u8 = 0;
+            bool is_clip_paste = (hr.ReadU64(htid) && hr.ReadU8(mode_u8) && mode_u8 == 0);
+            std::string dir;
+            if (is_clip_paste) {
+                dir = win::GetPasteStageDirUtf8();
+                CleanupDirectoryContents(dir);
+            } else {
+                std::lock_guard<std::mutex> clk(cfg_mutex_);
+                dir = cfg_.receive_dir;
+                if (dir.empty()) dir = win::GetDefaultReceiveDirUtf8();
+            }
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
         }
@@ -1415,6 +1431,15 @@ bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos) {
     }
     if (!target) return false;
 
+    if (engine_.GetFocusMode() == FocusMode::ControlledByRemote) {
+        uint64_t old_ctrl = engine_.GetControllerId();
+        if (old_ctrl != 0 && old_ctrl != *target) {
+            mesh_.SendControl(old_ctrl, MsgType::ReleaseAllKeys, nullptr, 0);
+            mesh_.SendControl(old_ctrl, MsgType::FocusLeave, nullptr, 0);
+        }
+        win::ReleaseAllModifierKeys();
+    }
+
     last_exit_edge_ = edge;
     last_exit_norm_ = norm_pos;
     engine_.EnterControllingRemote(*target);
@@ -1430,6 +1455,16 @@ bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos) {
         PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
     }
     return true;
+}
+
+void MainWindow::ReclaimLocalControlFromRemote() {
+    uint64_t ctrl = engine_.GetControllerId();
+    if (ctrl != 0 && engine_.ReturnToLocalIfControlledBy(ctrl)) {
+        mesh_.SendControl(ctrl, MsgType::ReleaseAllKeys, nullptr, 0);
+        mesh_.SendControl(ctrl, MsgType::FocusLeave, nullptr, 0);
+        win::ReleaseAllModifierKeys();
+        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
+    }
 }
 
 void MainWindow::LeaveRemoteControlAndRestore(const Point2D& restore_pos, bool notify_peer) {
@@ -1494,16 +1529,16 @@ void MainWindow::OnLocalClipboardImage(const std::vector<uint8_t>& dib) {
 void MainWindow::OnLocalClipboardFiles(const std::vector<std::string>& paths_utf8) {
     if (!cfg_.share_files || paths_utf8.empty()) return;
 
-    // Loopback guard: never re-broadcast files already downloaded into ClipCache!
-    const std::string cache_dir = win::GetClipCacheDirUtf8();
-    bool all_in_cache = true;
+    // Loopback guard: never re-broadcast files already staged in PasteStage!
+    const std::string stage_dir = win::GetPasteStageDirUtf8();
+    bool all_in_stage = true;
     for (const auto& p : paths_utf8) {
-        if (!IsPathInsideDir(p, cache_dir)) {
-            all_in_cache = false;
+        if (!IsPathInsideDir(p, stage_dir)) {
+            all_in_stage = false;
             break;
         }
     }
-    if (all_in_cache) return;
+    if (all_in_stage) return;
 
     TransferPlan plan;
     if (!BuildTransferPlan(paths_utf8, plan)) return;
@@ -1615,7 +1650,16 @@ void MainWindow::SendCtrlVToForeground() {
 }
 
 void MainWindow::StartOutgoingFileTransfer(uint64_t peer_id, FileTransferMode mode, const std::vector<std::string>& paths_utf8) {
-    if (using_service_.load()) return;
+    if (paths_utf8.empty()) return;
+    if (using_service_.load()) {
+        ByteWriter w;
+        w.WriteU64(peer_id);
+        w.WriteU8(static_cast<uint8_t>(mode));
+        w.WriteU32(static_cast<uint32_t>(paths_utf8.size()));
+        for (const auto& p : paths_utf8) w.WriteString(p);
+        ipc_.Send(win::IpcType::SendFilesToPeer, w.Data().data(), w.Data().size());
+        return;
+    }
     uint64_t tid = next_transfer_id_.fetch_add(1);
     std::lock_guard<std::mutex> lock(send_threads_mutex_);
     send_threads_.emplace_back([this, tid, peer_id, mode, paths_utf8]() {
@@ -1770,6 +1814,13 @@ void MainWindow::RefreshDevicesUI() {
         SendMessageW(list_devices_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(win::Utf8ToWide(line).c_str()));
     }
 
+    std::vector<win::ContextMenuPeer> menu_peers;
+    menu_peers.reserve(online_peers.size());
+    for (const auto& p : online_peers) {
+        menu_peers.push_back({p.id, p.name});
+    }
+    win::SyncExplorerContextMenu(menu_peers);
+
     UpdateTrayTooltipAndIcon();
 }
 
@@ -1824,6 +1875,27 @@ void MainWindow::CopyTextToClipboardSimple(const std::string& text_utf8) {
     clipboard_.SetTextUtf8(text_utf8);
 }
 
+void MainWindow::BrowseReceiveDir() {
+    BROWSEINFOW bi{};
+    bi.hwndOwner = hwnd_;
+    bi.lpszTitle = L"\u9009\u62E9\u8DE8\u673A\u6587\u4EF6\u4F20\u8F93\u76EE\u5F55";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (pidl) {
+        wchar_t path[MAX_PATH] = {};
+        if (SHGetPathFromIDListW(pidl, path)) {
+            {
+                std::lock_guard<std::mutex> lk(cfg_mutex_);
+                cfg_.receive_dir = win::WideToUtf8(path);
+            }
+            SetWindowTextW(edit_recv_dir_, path);
+            SaveConfig(config_path_utf8_, cfg_);
+            if (using_service_.load()) PushConfigToService();
+        }
+        CoTaskMemFree(pidl);
+    }
+}
+
 void MainWindow::SaveAndSyncConfig() {
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
@@ -1832,7 +1904,6 @@ void MainWindow::SaveAndSyncConfig() {
         cfg_.share_clipboard_image = (SendMessageW(chk_clip_image_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.share_files = (SendMessageW(chk_clip_files_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.show_focus_glow = (SendMessageW(chk_focus_glow_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        cfg_.mouse_sensitivity_pct = static_cast<int>(SendMessageW(slider_sens_, TBM_GETPOS, 0, 0));
     }
     {
         std::lock_guard<std::mutex> lk(layout_mutex_);
@@ -1939,6 +2010,12 @@ void MainWindow::OnCommand(int id, int code, HWND) {
         case ID_CHK_CLIP_FILES:
         case ID_CHK_FOCUS_GLOW:
             SaveAndSyncConfig();
+            break;
+        case ID_BTN_BROWSE_RECV:
+            BrowseReceiveDir();
+            break;
+        case ID_BTN_OPEN_RECV:
+            win::OpenFolderInExplorer(cfg_.receive_dir);
             break;
         case ID_CHK_AUTOSTART: {
             bool on = (SendMessageW(chk_autostart_, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -2130,6 +2207,9 @@ void MainWindow::OnCommand(int id, int code, HWND) {
         case IDM_TRAY_RECONNECT:
             ReconnectAllAsync();
             break;
+        case IDM_TRAY_OPEN_RECV:
+            win::OpenFolderInExplorer(cfg_.receive_dir);
+            break;
         case IDM_TRAY_RUN_ADMIN:
             if (win::RestartAsAdmin()) {
                 shutting_down_ = true;
@@ -2167,13 +2247,22 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
-        case WM_HSCROLL: {
-            if (reinterpret_cast<HWND>(lParam) == slider_sens_) {
-                int pos = static_cast<int>(SendMessageW(slider_sens_, TBM_GETPOS, 0, 0));
-                SetWindowTextW(lbl_sens_val_, win::Utf8ToWide(std::to_string(pos) + "%").c_str());
-                SaveAndSyncConfig();
+        case WM_COPYDATA: {
+            auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+            if (cds && cds->dwData == kCopyDataSendToPeer && cds->lpData && cds->cbData > 8) {
+                ByteReader r(static_cast<const uint8_t*>(cds->lpData), cds->cbData);
+                uint64_t peer_id = 0;
+                std::string path_utf8;
+                if (r.ReadU64(peer_id) && r.ReadString(path_utf8, 4096) && peer_id != 0 && !path_utf8.empty()) {
+                    auto& vec = pending_send_batches_[peer_id];
+                    if (std::find(vec.begin(), vec.end(), path_utf8) == vec.end()) {
+                        vec.push_back(std::move(path_utf8));
+                    }
+                    SetTimer(hwnd_, kTimerSendBatch, 180, nullptr);
+                    return TRUE;
+                }
             }
-            return 0;
+            return FALSE;
         }
         case WM_COMMAND:
             OnCommand(LOWORD(wParam), HIWORD(wParam), reinterpret_cast<HWND>(lParam));
@@ -2182,6 +2271,16 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (wParam == kTimerRefresh) {
                 CheckNetworkChange();
                 RefreshDevicesUI();
+            } else if (wParam == kTimerSendBatch) {
+                KillTimer(hwnd_, kTimerSendBatch);
+                std::unordered_map<uint64_t, std::vector<std::string>> batches;
+                batches.swap(pending_send_batches_);
+                for (const auto& kv : batches) {
+                    if (!kv.second.empty()) {
+                        Logger::Instance().Info("右键菜单发起传送 " + std::to_string(kv.second.size()) + " 个文件/目录...");
+                        StartOutgoingFileTransfer(kv.first, FileTransferMode::DragDrop, kv.second);
+                    }
+                }
             }
             return 0;
         case WM_DISPLAYCHANGE: {
@@ -2211,6 +2310,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd_, kTimerRefresh);
+            KillTimer(hwnd_, kTimerSendBatch);
+            win::ClearExplorerContextMenu();
             tray_.Destroy();
             PostQuitMessage(0);
             return 0;
@@ -2261,7 +2362,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     pull_target_hwnd_ = nullptr;
 
                     if (p->finished && !p->output_paths.empty()) {
-                        clipboard_.SetFilesUtf8(p->output_paths);
+                        clipboard_.SetFilesUtf8(p->output_paths, true);
                         NotifyServiceOfferActive(false);
                         if (was_pull && target_hw && GetForegroundWindow() == target_hw) {
                             SendCtrlVToForeground();
@@ -2274,6 +2375,10 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         NotifyServiceOfferActive(true);
                         Logger::Instance().Warn("拉取远端文件失败或已取消。");
                     }
+                } else if (p->finished && !p->output_paths.empty()) {
+                    std::string msg_zh = "已接收 " + std::to_string(p->files_done) + " 个文件，已保存至：" + p->target_dir;
+                    tray_.ShowBalloon(str::kAppName, msg_zh);
+                    Logger::Instance().Info(msg_zh);
                 }
                 delete p;
             }
@@ -2283,8 +2388,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             auto* info = reinterpret_cast<FileClipOfferInfo*>(lParam);
             if (info) {
                 if (cfg_.share_files) {
-                    CleanupDirectoryContents(win::GetClipCacheDirUtf8());
+                    CleanupDirectoryContents(win::GetPasteStageDirUtf8());
                     pull_in_progress_ = false;
+                    pull_start_tick_.store(0);
                     clipboard_.SetPrivateFileOffer(info->offer_id, info->from_id, info->total_bytes);
                     NotifyServiceOfferActive(true);
                     std::string desc = "远端已复制 " + std::to_string(info->total_files) +

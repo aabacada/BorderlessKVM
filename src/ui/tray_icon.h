@@ -26,15 +26,11 @@ public:
     void ShowContextMenu(bool sharing_enabled, bool is_admin);
 
 private:
-    HICON CreateStatusIcon(COLORREF fill_color);
-    void DestroyStatusIcons();
-
     HWND owner_ = nullptr;
     bool added_ = false;
     UINT callback_msg_ = 0;
     TrayState state_ = TrayState::Normal;
-    HICON fallback_icon_ = nullptr;
-    HICON state_icons_[4] = {};
+    HICON logo_icon_ = nullptr;
 };
 
 } // namespace ui

@@ -135,6 +135,7 @@ private:
     std::mutex data_dial_mutex_;
     std::mutex connecting_mutex_;
     std::unordered_map<uint64_t, bool> connecting_ids_;
+    std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> asymmetric_seen_at_;
 
     std::mutex maint_mutex_;
     std::condition_variable maint_cv_;

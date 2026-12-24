@@ -357,6 +357,18 @@ void InputHook::CancelCaptureImpl(uint64_t expected_gen, bool check_gen) {
     bump_count_ = 0;
 }
 
+void InputHook::NotifyRemoteFocusEntered() {
+    DWORD now = GetTickCount();
+    remote_enter_tick_.store(now);
+    last_remote_inject_tick_.store(now);
+    reclaim_motion_accum_.store(0);
+}
+
+void InputHook::NotifyRemoteInputActivity() {
+    last_remote_inject_tick_.store(GetTickCount());
+    reclaim_motion_accum_.store(0);
+}
+
 void InputHook::HandleRawMouse(int32_t dx, int32_t dy) {
     if (capturing_.load()) {
         // Self-heal if focus state left ControllingRemote without ending capture.
@@ -377,7 +389,11 @@ void InputHook::HandleRawMouse(int32_t dx, int32_t dy) {
     if (InCooldown()) return;
     if (!cb_.is_sharing_enabled || !cb_.is_sharing_enabled()) return;
     if (cb_.is_controlling_remote && cb_.is_controlling_remote()) return;
-    if (cb_.is_controlled_by_remote && cb_.is_controlled_by_remote()) return;
+    if (cb_.is_controlled_by_remote && cb_.is_controlled_by_remote()) {
+        if ((GetTickCount() - remote_enter_tick_.load()) < 150) {
+            return;
+        }
+    }
 
     POINT cur{};
     if (!GetCursorPos(&cur)) return;
@@ -487,11 +503,24 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         }
     }
 
-    // Local mode: detect edge crossing (skip during post-return cooldown)
+    const bool is_controlled = self->cb_.is_controlled_by_remote && self->cb_.is_controlled_by_remote();
+    if (is_controlled) {
+        DWORD now = GetTickCount();
+        bool past_enter = (now - self->remote_enter_tick_.load()) >= 200;
+        bool remote_idle = (now - self->last_remote_inject_tick_.load()) >= 250;
+        if (past_enter && remote_idle &&
+            (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN)) {
+            self->reclaim_motion_accum_.store(0);
+            if (self->cb_.on_local_reclaim_from_remote) {
+                self->cb_.on_local_reclaim_from_remote();
+            }
+        }
+    }
+
+    // Local (or physically-reclaiming) mode: detect edge crossing (skip during post-return cooldown)
     if (wParam == WM_MOUSEMOVE &&
         !self->InCooldown() &&
-        self->cb_.is_sharing_enabled && self->cb_.is_sharing_enabled() &&
-        !(self->cb_.is_controlled_by_remote && self->cb_.is_controlled_by_remote())) {
+        self->cb_.is_sharing_enabled && self->cb_.is_sharing_enabled()) {
         POINT cur{};
         if (!GetCursorPos(&cur)) {
             return CallNextHookEx(nullptr, code, wParam, lParam);
@@ -500,25 +529,41 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         int32_t dx = ms->pt.x - cur.x;
         int32_t dy = ms->pt.y - cur.y;
 
+        if (is_controlled) {
+            DWORD now = GetTickCount();
+            if ((now - self->remote_enter_tick_.load()) < 150) {
+                return CallNextHookEx(nullptr, code, wParam, lParam);
+            }
+            if ((now - self->last_remote_inject_tick_.load()) >= 250) {
+                int32_t mag = std::abs(dx) + std::abs(dy);
+                if (mag > 0 && self->reclaim_motion_accum_.fetch_add(mag) + mag >= 60) {
+                    self->reclaim_motion_accum_.store(0);
+                    if (self->cb_.on_local_reclaim_from_remote) {
+                        self->cb_.on_local_reclaim_from_remote();
+                    }
+                }
+            }
+        }
+
         EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy);
 
-        // Consecutive edge-bump fallback for Win7 drivers that clamp ms->pt AND drop/delay WM_INPUT.
-        // Require perpendicular motion <= 2px so sliding along a scrollbar doesn't trigger a false cross.
+        // Consecutive edge-bump fallback for Win7/Win11 drivers that clamp ms->pt AND drop/delay WM_INPUT.
+        // Allow slight diagonal motion (<= 16px) so natural angled edge pushes cross reliably.
         if (ec.edge == Edge::None) {
             Edge wall = Edge::None;
             int32_t push_dx = 0, push_dy = 0;
-            if (cur.x <= vs.left && ms->pt.x <= vs.left && std::abs(dy) <= 2) {
+            if (cur.x <= vs.left && ms->pt.x <= vs.left && std::abs(dy) <= 16) {
                 wall = Edge::Left; push_dx = -1;
-            } else if (cur.x >= vs.right() - 1 && ms->pt.x >= vs.right() - 1 && std::abs(dy) <= 2) {
+            } else if (cur.x >= vs.right() - 1 && ms->pt.x >= vs.right() - 1 && std::abs(dy) <= 16) {
                 wall = Edge::Right; push_dx = 1;
-            } else if (cur.y <= vs.top && ms->pt.y <= vs.top && std::abs(dx) <= 2) {
+            } else if (cur.y <= vs.top && ms->pt.y <= vs.top && std::abs(dx) <= 16) {
                 wall = Edge::Top; push_dy = -1;
-            } else if (cur.y >= vs.bottom() - 1 && ms->pt.y >= vs.bottom() - 1 && std::abs(dx) <= 2) {
+            } else if (cur.y >= vs.bottom() - 1 && ms->pt.y >= vs.bottom() - 1 && std::abs(dx) <= 16) {
                 wall = Edge::Bottom; push_dy = 1;
             }
             if (wall != Edge::None) {
                 DWORD now = GetTickCount();
-                if (wall == self->last_bump_edge_ && (now - self->last_bump_tick_) <= 250) {
+                if (wall == self->last_bump_edge_ && (now - self->last_bump_tick_) <= 300) {
                     self->bump_count_ += 1;
                 } else {
                     self->last_bump_edge_ = wall;
