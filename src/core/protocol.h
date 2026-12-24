@@ -105,10 +105,25 @@ private:
     size_t pos_ = 0;
 };
 
+struct GroupInvitePacket {
+    uint32_t magic = kInviteMagic;
+    uint16_t version = kProtocolVersion;
+    uint16_t tcp_port = kDefaultTcpPort;
+    uint64_t machine_id = 0;
+    uint64_t invite_id = 0;
+    uint64_t timestamp_sec = 0;
+    std::string sender_name_utf8;
+    std::string security_key;
+};
+
 // Discovery beacon serialization & authentication
 std::vector<uint8_t> EncodeDiscoveryBeacon(const DiscoveryBeacon& b, const crypto::Key32& master_key);
 bool DecodeDiscoveryBeacon(const uint8_t* data, size_t len, const crypto::Key32& master_key,
                            DiscoveryBeacon& out_beacon, bool& out_auth_ok);
+
+// One-click LAN group invite serialization (AES-256-GCM authenticated)
+std::vector<uint8_t> EncodeGroupInvitePacket(const GroupInvitePacket& pkt);
+bool DecodeGroupInvitePacket(const uint8_t* data, size_t len, GroupInvitePacket& out_pkt);
 
 // Handshake HelloPacket serialization & authentication
 std::vector<uint8_t> EncodeHelloPacket(const HelloPacket& pkt, const crypto::Key32& master_key);

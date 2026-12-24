@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/crypto.h"
+#include "core/protocol.h"
 #include "core/types.h"
 #include "net/socket_util.h"
 
@@ -29,6 +30,7 @@ struct DiscoveredPeer {
 class DiscoveryService {
 public:
     using PeerDiscoveredFn = std::function<void(const DiscoveredPeer& peer)>;
+    using InviteReceivedFn = std::function<void(const GroupInvitePacket& invite, const std::string& from_ip)>;
 
     DiscoveryService() = default;
     ~DiscoveryService();
@@ -43,19 +45,28 @@ public:
         PeerDiscoveredFn on_peer);
 
     void Stop();
+    void SetInviteCallback(InviteReceivedFn on_invite);
     void UpdateLocalScreen(const ScreenRect& screen);
     void UpdateLocalName(const std::string& name);
     void UpdateMasterKey(const crypto::Key32& master_key);
     void SendBroadcastNow();
+    void StartGroupInviteBroadcast(
+        uint64_t invite_id,
+        const std::string& security_key,
+        uint32_t duration_ms = 25000,
+        const std::vector<std::string>& extra_targets = {});
+    void StopGroupInviteBroadcast();
 
     std::vector<DiscoveredPeer> GetDiscoveredPeers() const;
 
 private:
     void RunLoop();
     void SendBeacon();
+    void SendGroupInvite();
 
     std::atomic<bool> running_{false};
     std::atomic<bool> trigger_send_{false};
+    std::atomic<bool> trigger_invite_{false};
     std::thread thread_;
     SocketHandle sock_ = kInvalidSocket;
 
@@ -69,6 +80,12 @@ private:
     crypto::Key32 master_key_{};
     std::unordered_map<uint64_t, DiscoveredPeer> peers_;
     PeerDiscoveredFn on_peer_;
+    InviteReceivedFn on_invite_;
+
+    uint64_t active_invite_id_ = 0;
+    std::string active_invite_key_;
+    std::vector<std::string> invite_extra_targets_;
+    std::chrono::steady_clock::time_point invite_until_{};
 };
 
 } // namespace net

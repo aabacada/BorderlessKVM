@@ -6,6 +6,8 @@
 #include <shellapi.h>
 #include <string>
 
+#include <tlhelp32.h>
+
 namespace bkvm {
 namespace win {
 
@@ -38,30 +40,69 @@ void TerminateWorker() {
     }
 }
 
+HANDLE FindWinlogonPrimaryTokenForSession(DWORD session_id) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return nullptr;
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    HANDLE primary_tok = nullptr;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"winlogon.exe") == 0) {
+                DWORD pid_sess = 0xFFFFFFFFu;
+                if (ProcessIdToSessionId(pe.th32ProcessID, &pid_sess) && pid_sess == session_id) {
+                    HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
+                    if (!proc) {
+                        proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                    }
+                    if (proc) {
+                        HANDLE tok = nullptr;
+                        if (OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok)) {
+                            DuplicateTokenEx(
+                                tok,
+                                TOKEN_ALL_ACCESS,
+                                nullptr,
+                                SecurityImpersonation,
+                                TokenPrimary,
+                                &primary_tok);
+                            CloseHandle(tok);
+                        }
+                        CloseHandle(proc);
+                    }
+                    if (primary_tok) break;
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return primary_tok;
+}
+
 bool SpawnWorkerInActiveSession(DWORD session_id) {
     wchar_t exe[MAX_PATH] = {};
     if (GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return false;
 
-    HANDLE self_tok = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &self_tok)) {
-        return false;
+    // Prefer winlogon.exe's SYSTEM primary token in the target session (standard WinSta0\Default+Winlogon access).
+    // Do NOT force TokenUIAccess=1 on an unsigned LocalSystem binary, which triggers Win7/Win11 input/hook blocks.
+    HANDLE primary_tok = FindWinlogonPrimaryTokenForSession(session_id);
+    if (!primary_tok) {
+        HANDLE self_tok = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &self_tok)) {
+            return false;
+        }
+        BOOL dup_ok = DuplicateTokenEx(
+            self_tok,
+            TOKEN_ALL_ACCESS,
+            nullptr,
+            SecurityImpersonation,
+            TokenPrimary,
+            &primary_tok);
+        CloseHandle(self_tok);
+        if (!dup_ok || !primary_tok) return false;
     }
 
-    HANDLE primary_tok = nullptr;
-    BOOL dup_ok = DuplicateTokenEx(
-        self_tok,
-        TOKEN_ALL_ACCESS,
-        nullptr,
-        SecurityImpersonation,
-        TokenPrimary,
-        &primary_tok);
-    CloseHandle(self_tok);
-    if (!dup_ok || !primary_tok) return false;
-
     SetTokenInformation(primary_tok, TokenSessionId, &session_id, sizeof(session_id));
-    DWORD ui_access = 1;
-    SetTokenInformation(primary_tok, static_cast<TOKEN_INFORMATION_CLASS>(26) /* TokenUIAccess */,
-                        &ui_access, sizeof(ui_access));
 
     std::wstring cmd = L"\"";
     cmd += exe;
@@ -120,31 +161,30 @@ void WINAPI ServiceMainEntry(DWORD, LPWSTR*) {
     ReportServiceState(SERVICE_RUNNING);
 
     DWORD current_session = 0xFFFFFFFFu;
-    while (WaitForSingleObject(g_stop_event, 1000) == WAIT_TIMEOUT) {
+    do {
         DWORD active_session = WTSGetActiveConsoleSessionId();
-        if (active_session == 0xFFFFFFFFu) {
-            continue;
-        }
-        bool need_spawn = false;
-        if (!g_worker_proc) {
-            need_spawn = true;
-        } else {
-            DWORD exit_code = 0;
-            if (!GetExitCodeProcess(g_worker_proc, &exit_code) || exit_code != STILL_ACTIVE) {
-                CloseHandle(g_worker_proc);
-                g_worker_proc = nullptr;
+        if (active_session != 0xFFFFFFFFu) {
+            bool need_spawn = false;
+            if (!g_worker_proc) {
                 need_spawn = true;
-            } else if (active_session != current_session) {
-                TerminateWorker();
-                need_spawn = true;
+            } else {
+                DWORD exit_code = 0;
+                if (!GetExitCodeProcess(g_worker_proc, &exit_code) || exit_code != STILL_ACTIVE) {
+                    CloseHandle(g_worker_proc);
+                    g_worker_proc = nullptr;
+                    need_spawn = true;
+                } else if (active_session != current_session) {
+                    TerminateWorker();
+                    need_spawn = true;
+                }
+            }
+            if (need_spawn) {
+                if (SpawnWorkerInActiveSession(active_session)) {
+                    current_session = active_session;
+                }
             }
         }
-        if (need_spawn) {
-            if (SpawnWorkerInActiveSession(active_session)) {
-                current_session = active_session;
-            }
-        }
-    }
+    } while (WaitForSingleObject(g_stop_event, 500) == WAIT_TIMEOUT);
 
     TerminateWorker();
     CloseHandle(g_stop_event);

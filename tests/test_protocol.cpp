@@ -157,5 +157,41 @@ bool TestProtocol() {
         CHECK(!DecodeFocusMsg(bad.Data().data(), bad.Data().size(), out_e, out_np));
     }
 
+    // 6. GroupInvitePacket AES-GCM roundtrip + tamper + empty key rejection
+    {
+        GroupInvitePacket inv;
+        inv.machine_id = 0xCAFEBABE12345678ULL;
+        inv.invite_id = 0x9988776655443322ULL;
+        inv.tcp_port = 24805;
+        inv.timestamp_sec = 1760000000;
+        inv.sender_name_utf8 = "Win7-Workstation";
+        inv.security_key = "SHARED_SECRET_KEY_2026";
+
+        auto raw = EncodeGroupInvitePacket(inv);
+        CHECK(!raw.empty());
+
+        GroupInvitePacket inv_out;
+        CHECK(DecodeGroupInvitePacket(raw.data(), raw.size(), inv_out));
+        CHECK_EQ(inv_out.machine_id, inv.machine_id);
+        CHECK_EQ(inv_out.invite_id, inv.invite_id);
+        CHECK_EQ(inv_out.tcp_port, inv.tcp_port);
+        CHECK_EQ(inv_out.sender_name_utf8, inv.sender_name_utf8);
+        CHECK_EQ(inv_out.security_key, inv.security_key);
+
+        // Tampered header or tag must fail GCM authentication
+        auto bad_hdr = raw;
+        bad_hdr[8] ^= 0x01;
+        CHECK(!DecodeGroupInvitePacket(bad_hdr.data(), bad_hdr.size(), inv_out));
+
+        auto bad_tag = raw;
+        bad_tag.back() ^= 0xFF;
+        CHECK(!DecodeGroupInvitePacket(bad_tag.data(), bad_tag.size(), inv_out));
+
+        // Empty security key rejected on decode
+        inv.security_key.clear();
+        auto empty_raw = EncodeGroupInvitePacket(inv);
+        CHECK(!DecodeGroupInvitePacket(empty_raw.data(), empty_raw.size(), inv_out));
+    }
+
     return true;
 }

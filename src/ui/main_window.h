@@ -44,12 +44,17 @@ private:
         ApplyKey,
         SavePorts,
         Reconnect,
+        InviteGroup,
     };
     struct NetCmd {
         NetCmdKind kind = NetCmdKind::Reconnect;
         std::string key;
         uint16_t udp_port = kDefaultUdpPort;
         uint16_t tcp_port = kDefaultTcpPort;
+        uint64_t invite_id = 0;
+        std::string invite_ip;
+        uint16_t invite_port = 0;
+        uint64_t invite_peer_id = 0;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -248,6 +253,21 @@ private:
     std::mutex send_threads_mutex_;
     std::vector<std::thread> send_threads_;
     std::unordered_map<uint64_t, std::vector<std::string>> pending_send_batches_;
+
+    // Group invite tracking
+    struct PendingInvite {
+        uint64_t invite_id = 0;
+        uint64_t inviter_id = 0;
+        uint16_t tcp_port = kDefaultTcpPort;
+        std::string sender_name;
+        std::string from_ip;
+        std::string security_key;
+    };
+    void SendGroupInviteAction();
+    void HandleIncomingGroupInvite(const PendingInvite& inv);
+    std::mutex invite_mutex_;
+    std::vector<uint64_t> seen_invite_ids_;
+    std::atomic<bool> invite_dialog_open_{false};
 };
 
 } // namespace ui

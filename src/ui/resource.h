@@ -32,3 +32,4 @@
 #define WM_BKVM_LOCK_ALL        (WM_APP + 19)
 #define WM_BKVM_PASTE_TRIGGER   (WM_APP + 20)
 #define WM_BKVM_PULL_CANCELED   (WM_APP + 21)
+#define WM_BKVM_GROUP_INVITE    (WM_APP + 22)

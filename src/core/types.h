@@ -9,6 +9,7 @@ namespace bkvm {
 
 constexpr uint32_t kProtocolMagic = 0x4D564B42u;   // 'BKVM' LE
 constexpr uint32_t kDiscoveryMagic = 0x44564B42u;  // 'BKVD' LE
+constexpr uint32_t kInviteMagic = 0x49564B42u;     // 'BKVI' LE
 constexpr uint16_t kProtocolVersion = 1;
 constexpr size_t kMaxMachines = 4;
 

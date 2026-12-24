@@ -31,6 +31,7 @@ enum CtrlId {
     ID_BTN_GEN_KEY,
     ID_BTN_COPY_KEY,
     ID_BTN_APPLY_KEY,
+    ID_BTN_INVITE_GROUP,
     ID_RADIO_ROW,
     ID_RADIO_GRID,
     ID_BTN_RESCAN,
@@ -335,10 +336,11 @@ void MainWindow::CreateControls() {
 
     make_ctrl(L"STATIC", str::kSecurityKeyLabel, SS_LEFT, ox, oy + sc(56), sc(280), sc(20), 0, tab0_ctrls_);
     edit_sec_key_ = make_ctrl(L"EDIT", cfg_.security_key, WS_BORDER | ES_AUTOHSCROLL,
-                              ox, oy + sc(76), sc(250), sc(25), ID_EDIT_KEY, tab0_ctrls_);
-    make_ctrl(L"BUTTON", str::kBtnGenKey, BS_PUSHBUTTON, ox + sc(260), oy + sc(75), sc(90), sc(27), ID_BTN_GEN_KEY, tab0_ctrls_);
-    make_ctrl(L"BUTTON", str::kBtnCopyKey, BS_PUSHBUTTON, ox + sc(358), oy + sc(75), sc(70), sc(27), ID_BTN_COPY_KEY, tab0_ctrls_);
-    make_ctrl(L"BUTTON", str::kBtnApplyKey, BS_PUSHBUTTON, ox + sc(436), oy + sc(75), sc(104), sc(27), ID_BTN_APPLY_KEY, tab0_ctrls_);
+                              ox, oy + sc(76), sc(210), sc(25), ID_EDIT_KEY, tab0_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnGenKey, BS_PUSHBUTTON, ox + sc(218), oy + sc(75), sc(84), sc(27), ID_BTN_GEN_KEY, tab0_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnCopyKey, BS_PUSHBUTTON, ox + sc(308), oy + sc(75), sc(60), sc(27), ID_BTN_COPY_KEY, tab0_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnApplyKey, BS_PUSHBUTTON, ox + sc(374), oy + sc(75), sc(96), sc(27), ID_BTN_APPLY_KEY, tab0_ctrls_);
+    make_ctrl(L"BUTTON", str::kBtnInviteGroup, BS_PUSHBUTTON, ox + sc(478), oy + sc(75), content_w - sc(478), sc(27), ID_BTN_INVITE_GROUP, tab0_ctrls_);
 
     make_ctrl(L"STATIC", str::kLayoutLabel, SS_LEFT, ox, oy + sc(112), sc(340), sc(20), 0, tab0_ctrls_);
     radio_row_ = make_ctrl(L"BUTTON", str::kRadioRow1x4, BS_AUTORADIOBUTTON | WS_GROUP,
@@ -474,7 +476,7 @@ bool MainWindow::TryAttachService() {
     auto st = win::QueryServiceStatusInfo();
     if (!st.installed || !st.running) return false;
     bool ok = ipc_.Connect(
-        1500,
+        4000,
         [this](win::IpcType t, const uint8_t* d, size_t l) { HandleIpcMessage(t, d, l); },
         [this]() {
             if (!shutting_down_.load() && hwnd_) {
@@ -610,6 +612,21 @@ void MainWindow::HandleIpcMessage(win::IpcType type, const uint8_t* data, size_t
             }
             break;
         }
+        case win::IpcType::GroupInviteReceived: {
+            ByteReader r(data, len);
+            auto* inv = new PendingInvite();
+            if (r.ReadU64(inv->invite_id) && r.ReadU64(inv->inviter_id) && r.ReadU16(inv->tcp_port) &&
+                r.ReadString(inv->sender_name, 128) && r.ReadString(inv->from_ip, 128) &&
+                r.ReadString(inv->security_key, 128) && !inv->security_key.empty()) {
+                if (!hwnd_ || shutting_down_.load() ||
+                    !PostMessageW(hwnd_, WM_BKVM_GROUP_INVITE, 0, reinterpret_cast<LPARAM>(inv))) {
+                    delete inv;
+                }
+            } else {
+                delete inv;
+            }
+            break;
+        }
         default:
             break;
     }
@@ -651,6 +668,12 @@ void MainWindow::ApplyServiceSnapshot(const std::vector<uint8_t>& data) {
     }
 
     {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        if (mid != 0 && cfg_.machine_id != mid) {
+            cfg_.machine_id = mid;
+        }
+    }
+    {
         std::lock_guard<std::mutex> lk(svc_state_mutex_);
         svc_peers_ = std::move(peers);
         svc_focus_mode_ = static_cast<FocusMode>(focus_u8);
@@ -667,6 +690,7 @@ void MainWindow::ApplyServiceSnapshot(const std::vector<uint8_t>& data) {
             layout_.SetOrder(order);
             layout_.SetVersion(lver);
         }
+        if (mid != 0) layout_.EnsureMachine(mid);
     }
     RefreshDevicesUI();
 }
@@ -755,6 +779,9 @@ void MainWindow::NetCtrlThreadLoop() {
             StopNetworkServices();
             if (!shutting_down_.load()) {
                 StartNetworkServices();
+                if (!cmd.invite_ip.empty() && cmd.invite_port > 0 && cmd.invite_peer_id != 0) {
+                    mesh_.ConnectToPeer(cmd.invite_ip, cmd.invite_port, cmd.invite_peer_id);
+                }
                 Logger::Instance().Info("已异步应用新安全码并重启网络服务。");
             }
             if (hwnd_ && !shutting_down_.load()) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
@@ -779,6 +806,14 @@ void MainWindow::NetCtrlThreadLoop() {
                 }
             }
             if (hwnd_ && !shutting_down_.load()) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
+        } else if (cmd.kind == NetCmdKind::InviteGroup) {
+            std::vector<std::string> manuals;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mutex_);
+                manuals = cfg_.manual_peers;
+            }
+            discovery_.StartGroupInviteBroadcast(cmd.invite_id, cmd.key, 25000, manuals);
+            Logger::Instance().Info("已发送局域网同组邀请广播（有效期 25 秒），等待其他电脑确认加入...");
         }
     }
 }
@@ -806,7 +841,7 @@ void MainWindow::StartHookThread() {
         if (!hook_raw_ok_) {
             Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
         }
-        Logger::Instance().Info("无界键鼠 v1.2.5（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
+        Logger::Instance().Info("无界键鼠 v1.2.6（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
     }
 }
 
@@ -968,6 +1003,26 @@ void MainWindow::StartNetworkServices() {
         Logger::Instance().Info("TCP 服务已启动，端口：" + std::to_string(bound));
     }
 
+    discovery_.SetInviteCallback([this](const GroupInvitePacket& invite, const std::string& from_ip) {
+        std::string cur_key;
+        {
+            std::lock_guard<std::mutex> lk(cfg_mutex_);
+            cur_key = cfg_.security_key;
+        }
+        if (invite.security_key == cur_key) return;
+        auto* inv = new PendingInvite();
+        inv->invite_id = invite.invite_id;
+        inv->inviter_id = invite.machine_id;
+        inv->tcp_port = invite.tcp_port;
+        inv->sender_name = invite.sender_name_utf8;
+        inv->from_ip = from_ip;
+        inv->security_key = invite.security_key;
+        if (!hwnd_ || shutting_down_.load() ||
+            !PostMessageW(hwnd_, WM_BKVM_GROUP_INVITE, 0, reinterpret_cast<LPARAM>(inv))) {
+            delete inv;
+        }
+    });
+
     bool disc_ok = discovery_.Start(
         c.machine_id, c.machine_name, c.udp_port, c.tcp_port, vs, k,
         [this](const net::DiscoveredPeer& dp) {
@@ -1035,6 +1090,104 @@ void MainWindow::ApplySecurityKeyAsync(const std::string& new_key) {
     cmd.kind = NetCmdKind::ApplyKey;
     cmd.key = new_key;
     EnqueueNetCmd(cmd);
+}
+
+void MainWindow::SendGroupInviteAction() {
+    wchar_t buf[256] = {};
+    GetWindowTextW(edit_sec_key_, buf, 256);
+    std::string key = win::WideToUtf8(buf);
+    if (key.size() < 4) {
+        MessageBoxW(hwnd_, L"\u5B89\u5168\u7801\u957F\u5EA6\u81F3\u5C11\u4E3A 4 \u4E2A\u5B57\u7B26\u3002",
+                    win::Utf8ToWide(str::kAppName).c_str(), MB_ICONWARNING | MB_OK);
+        return;
+    }
+
+    std::string cur_key;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        cur_key = cfg_.security_key;
+    }
+    if (key != cur_key) {
+        ApplySecurityKeyAsync(key);
+    }
+
+    uint64_t invite_id = crypto::RandomUint64();
+    if (invite_id == 0) invite_id = 1;
+
+    if (using_service_.load()) {
+        ByteWriter w;
+        w.WriteU64(invite_id);
+        w.WriteString(key);
+        ipc_.Send(win::IpcType::SendGroupInvite, w.Data().data(), w.Data().size());
+        Logger::Instance().Info("已请求后台服务发送同组邀请（25 秒内有效），等待局域网其他电脑确认加入...");
+    } else {
+        NetCmd cmd;
+        cmd.kind = NetCmdKind::InviteGroup;
+        cmd.invite_id = invite_id;
+        cmd.key = key;
+        EnqueueNetCmd(cmd);
+    }
+    tray_.ShowBalloon(str::kAppName, "已发送同组邀请，局域网其他电脑窗口将弹出确认提示。");
+}
+
+void MainWindow::HandleIncomingGroupInvite(const PendingInvite& inv) {
+    {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        if (inv.security_key == cfg_.security_key) return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(invite_mutex_);
+        if (std::find(seen_invite_ids_.begin(), seen_invite_ids_.end(), inv.invite_id) != seen_invite_ids_.end()) {
+            return;
+        }
+        seen_invite_ids_.push_back(inv.invite_id);
+        if (seen_invite_ids_.size() > 128) {
+            seen_invite_ids_.erase(seen_invite_ids_.begin());
+        }
+    }
+    if (invite_dialog_open_.exchange(true)) return;
+
+    if (hwnd_) {
+        if (!IsWindowVisible(hwnd_)) {
+            ShowWindow(hwnd_, SW_SHOWNORMAL);
+        }
+        SetForegroundWindow(hwnd_);
+    }
+
+    std::string sender_label = inv.sender_name.empty() ? "局域网设备" : inv.sender_name;
+    std::string prompt =
+        "电脑 \"" + sender_label + "\" (" + inv.from_ip + ") 邀请本机加入同一个无界键鼠共享组。\n\n"
+        "是否同意加入并自动同步共享安全码？";
+    int ans = MessageBoxW(
+        hwnd_,
+        win::Utf8ToWide(prompt).c_str(),
+        L"\u540C\u7EC4\u8054\u673A\u9080\u8BF7", // 同组联机邀请
+        MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
+    invite_dialog_open_.store(false);
+
+    if (ans == IDYES) {
+        SetWindowTextW(edit_sec_key_, win::Utf8ToWide(inv.security_key).c_str());
+        if (using_service_.load()) {
+            {
+                std::lock_guard<std::mutex> lk(cfg_mutex_);
+                cfg_.security_key = inv.security_key;
+            }
+            SaveConfig(config_path_utf8_, cfg_);
+            PushConfigToService();
+            ipc_.Send(win::IpcType::ReconnectAll, nullptr, 0);
+        } else {
+            NetCmd cmd;
+            cmd.kind = NetCmdKind::ApplyKey;
+            cmd.key = inv.security_key;
+            cmd.invite_ip = inv.from_ip;
+            cmd.invite_port = inv.tcp_port;
+            cmd.invite_peer_id = inv.inviter_id;
+            EnqueueNetCmd(cmd);
+        }
+        Logger::Instance().Info("已接受来自 " + sender_label + " (" + inv.from_ip + ") 的同组邀请，正在自动加入并连接...");
+    } else {
+        Logger::Instance().Info("已拒绝来自 " + sender_label + " (" + inv.from_ip + ") 的同组邀请。");
+    }
 }
 
 void MainWindow::BroadcastLayoutSync(uint64_t target_peer_id) {
@@ -1998,6 +2151,9 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             ApplySecurityKeyAsync(win::WideToUtf8(buf));
             break;
         }
+        case ID_BTN_INVITE_GROUP:
+            SendGroupInviteAction();
+            break;
         case ID_RADIO_ROW:
             {
                 std::lock_guard<std::mutex> lk(layout_mutex_);
@@ -2052,16 +2208,42 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             break;
         }
         case ID_BTN_SVC_INSTALL:
+            if (!using_service_.load()) {
+                StopHookThread();
+                StopNetworkServices();
+                StopNetCtrlThread();
+            }
             if (win::RunServiceControlElevated(L"--install-service")) {
-                Logger::Instance().Info("已安装并启动开机锁屏后台服务。");
-                if (!using_service_.load()) TryAttachService();
+                Logger::Instance().Info("已安装并启动系统后台服务。");
+                if (!using_service_.load() && TryAttachService()) {
+                    PushConfigToService();
+                } else if (!using_service_.load()) {
+                    StartNetCtrlThread();
+                    StartNetworkServices();
+                    StartHookThread();
+                }
+            } else if (!using_service_.load()) {
+                StartNetCtrlThread();
+                StartNetworkServices();
+                StartHookThread();
             }
             RefreshServiceStatusUI();
             RefreshDevicesUI();
             break;
         case ID_BTN_SVC_START:
+            if (!using_service_.load()) {
+                StopHookThread();
+                StopNetworkServices();
+                StopNetCtrlThread();
+            }
             win::RunServiceControlElevated(L"--start-service");
-            if (!using_service_.load()) TryAttachService();
+            if (!using_service_.load() && TryAttachService()) {
+                PushConfigToService();
+            } else if (!using_service_.load()) {
+                StartNetCtrlThread();
+                StartNetworkServices();
+                StartHookThread();
+            }
             RefreshServiceStatusUI();
             RefreshDevicesUI();
             break;
@@ -2069,13 +2251,21 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             ipc_.Disconnect();
             using_service_ = false;
             win::RunServiceControlElevated(L"--stop-service");
+            StartNetCtrlThread();
+            StartNetworkServices();
+            StartHookThread();
             RefreshServiceStatusUI();
+            RefreshDevicesUI();
             break;
         case ID_BTN_SVC_UNINSTALL:
             ipc_.Disconnect();
             using_service_ = false;
             win::RunServiceControlElevated(L"--uninstall-service");
+            StartNetCtrlThread();
+            StartNetworkServices();
+            StartHookThread();
             RefreshServiceStatusUI();
+            RefreshDevicesUI();
             break;
         case ID_BTN_RUN_ADMIN:
             if (win::RestartAsAdmin()) {
@@ -2491,6 +2681,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             win::Utf8ToWide(str::kAppName).c_str(),
                             (res->ok ? MB_ICONINFORMATION : MB_ICONWARNING) | MB_OK);
                 delete res;
+            }
+            return 0;
+        }
+        case WM_BKVM_GROUP_INVITE: {
+            auto* inv = reinterpret_cast<PendingInvite*>(lParam);
+            if (inv) {
+                HandleIncomingGroupInvite(*inv);
+                delete inv;
             }
             return 0;
         }

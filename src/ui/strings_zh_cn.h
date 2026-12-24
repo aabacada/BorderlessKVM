@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.5";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.6";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";
@@ -19,6 +19,7 @@ inline constexpr const char* kSecurityKeyLabel = "共享安全码（所有电脑
 inline constexpr const char* kBtnGenKey = "重新生成";
 inline constexpr const char* kBtnCopyKey = "复制";
 inline constexpr const char* kBtnApplyKey = "应用安全码";
+inline constexpr const char* kBtnInviteGroup = "一键邀请加入同组";
 inline constexpr const char* kLayoutLabel = "屏幕排列布局（鼠标拖拽卡片调整顺序）：";
 inline constexpr const char* kLayoutPhysicalHint = "提示：下方卡片顺序必须与真实物理桌面的屏幕左右/上下位置一致，否则会出现跨屏方向异常（⇄/⇅ 表示可跨屏方向）。";
 inline constexpr const char* kRadioRow1x4 = "单行水平 (1×4)";

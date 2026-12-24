@@ -155,6 +155,74 @@ bool DecodeDiscoveryBeacon(const uint8_t* data, size_t len, const crypto::Key32&
     return true;
 }
 
+std::vector<uint8_t> EncodeGroupInvitePacket(const GroupInvitePacket& pkt) {
+    ByteWriter hdr;
+    hdr.WriteU32(kInviteMagic);
+    hdr.WriteU16(kProtocolVersion);
+    hdr.WriteU16(pkt.tcp_port);
+    hdr.WriteU64(pkt.machine_id);
+    hdr.WriteU64(pkt.invite_id);
+    hdr.WriteU64(pkt.timestamp_sec);
+    const std::vector<uint8_t>& aad = hdr.Data(); // 32 bytes
+
+    ByteWriter plain;
+    plain.WriteString(pkt.sender_name_utf8.substr(0, 128));
+    plain.WriteString(pkt.security_key.substr(0, 128));
+    const std::vector<uint8_t>& pt = plain.Data();
+
+    crypto::Nonce12 nonce{};
+    crypto::RandomBytes(nonce.data(), nonce.size());
+    crypto::Key32 key = crypto::Sha256("BorderlessKVM-LAN-GroupInvite-v1");
+    std::vector<uint8_t> ct(pt.size());
+    crypto::Tag16 tag{};
+    if (!crypto::Aes256GcmEncrypt(key, nonce, aad.data(), aad.size(), pt.data(), pt.size(), ct.data(), tag)) {
+        return {};
+    }
+
+    ByteWriter out;
+    out.WriteBytes(aad.data(), aad.size());
+    out.WriteBytes(nonce.data(), nonce.size());
+    out.WriteU32(static_cast<uint32_t>(ct.size()));
+    out.WriteBytes(ct.data(), ct.size());
+    out.WriteBytes(tag.data(), tag.size());
+    return out.Take();
+}
+
+bool DecodeGroupInvitePacket(const uint8_t* data, size_t len, GroupInvitePacket& out_pkt) {
+    constexpr size_t kAadLen = 4 + 2 + 2 + 8 + 8 + 8; // 32
+    if (!data || len < kAadLen + 12 + 4 + 16) return false;
+
+    ByteReader r(data, len);
+    if (!r.ReadU32(out_pkt.magic) || out_pkt.magic != kInviteMagic) return false;
+    if (!r.ReadU16(out_pkt.version) || out_pkt.version != kProtocolVersion) return false;
+    if (!r.ReadU16(out_pkt.tcp_port)) return false;
+    if (!r.ReadU64(out_pkt.machine_id) || out_pkt.machine_id == 0) return false;
+    if (!r.ReadU64(out_pkt.invite_id) || out_pkt.invite_id == 0) return false;
+    if (!r.ReadU64(out_pkt.timestamp_sec)) return false;
+
+    crypto::Nonce12 nonce{};
+    uint32_t ct_len = 0;
+    if (!r.ReadBytes(nonce.data(), nonce.size())) return false;
+    if (!r.ReadU32(ct_len) || ct_len == 0 || ct_len > 1024 || r.Remaining() != ct_len + 16) return false;
+
+    std::vector<uint8_t> ct(ct_len);
+    crypto::Tag16 tag{};
+    if (!r.ReadBytes(ct.data(), ct_len)) return false;
+    if (!r.ReadBytes(tag.data(), tag.size())) return false;
+
+    crypto::Key32 key = crypto::Sha256("BorderlessKVM-LAN-GroupInvite-v1");
+    std::vector<uint8_t> pt(ct_len);
+    if (!crypto::Aes256GcmDecrypt(key, nonce, data, kAadLen, ct.data(), ct_len, tag, pt.data())) {
+        return false;
+    }
+
+    ByteReader pr(pt.data(), pt.size());
+    if (!pr.ReadString(out_pkt.sender_name_utf8, 128)) return false;
+    if (!pr.ReadString(out_pkt.security_key, 128)) return false;
+    if (pr.Remaining() != 0 || out_pkt.security_key.empty()) return false;
+    return true;
+}
+
 std::vector<uint8_t> EncodeHelloPacket(const HelloPacket& pkt, const crypto::Key32& master_key) {
     ByteWriter w;
     w.WriteU32(kProtocolMagic);

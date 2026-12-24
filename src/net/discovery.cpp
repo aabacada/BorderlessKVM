@@ -75,6 +75,11 @@ void DiscoveryService::Stop() {
     }
 }
 
+void DiscoveryService::SetInviteCallback(InviteReceivedFn on_invite) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    on_invite_ = std::move(on_invite);
+}
+
 void DiscoveryService::UpdateLocalScreen(const ScreenRect& screen) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     local_screen_ = screen;
@@ -94,6 +99,29 @@ void DiscoveryService::UpdateMasterKey(const crypto::Key32& master_key) {
 
 void DiscoveryService::SendBroadcastNow() {
     trigger_send_ = true;
+}
+
+void DiscoveryService::StartGroupInviteBroadcast(
+    uint64_t invite_id,
+    const std::string& security_key,
+    uint32_t duration_ms,
+    const std::vector<std::string>& extra_targets) {
+    if (invite_id == 0 || security_key.empty()) return;
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    active_invite_id_ = invite_id;
+    active_invite_key_ = security_key;
+    invite_extra_targets_ = extra_targets;
+    invite_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(duration_ms);
+    trigger_invite_ = true;
+}
+
+void DiscoveryService::StopGroupInviteBroadcast() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    active_invite_id_ = 0;
+    active_invite_key_.clear();
+    invite_extra_targets_.clear();
+    invite_until_ = std::chrono::steady_clock::time_point{};
+    trigger_invite_ = false;
 }
 
 std::vector<DiscoveredPeer> DiscoveryService::GetDiscoveredPeers() const {
@@ -134,8 +162,51 @@ void DiscoveryService::SendBeacon() {
     }
 }
 
+void DiscoveryService::SendGroupInvite() {
+    if (sock_ == kInvalidSocket) return;
+    GroupInvitePacket pkt;
+    std::vector<std::string> extras;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (active_invite_id_ == 0 || active_invite_key_.empty()) return;
+        pkt.tcp_port = tcp_port_;
+        pkt.machine_id = local_id_;
+        pkt.invite_id = active_invite_id_;
+        pkt.timestamp_sec = static_cast<uint64_t>(std::time(nullptr));
+        pkt.sender_name_utf8 = local_name_;
+        pkt.security_key = active_invite_key_;
+        extras = invite_extra_targets_;
+    }
+
+    std::vector<uint8_t> bytes = EncodeGroupInvitePacket(pkt);
+    if (bytes.empty()) return;
+
+    auto send_to_ip = [&](const std::string& ip) {
+        if (ip.empty()) return;
+        struct sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(udp_port_);
+        dst.sin_addr.s_addr = inet_addr(ip.c_str());
+        if (dst.sin_addr.s_addr == INADDR_NONE && ip != "255.255.255.255") return;
+        sendto(sock_, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0,
+               reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+    };
+
+    for (const auto& ip : GetBroadcastAddresses()) {
+        send_to_ip(ip);
+    }
+    for (const auto& spec : extras) {
+        std::string host;
+        uint16_t port = tcp_port_;
+        if (ParseHostPort(spec, tcp_port_, host, port)) {
+            send_to_ip(host);
+        }
+    }
+}
+
 void DiscoveryService::RunLoop() {
     auto last_beacon = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    auto last_invite = std::chrono::steady_clock::now() - std::chrono::seconds(10);
     uint8_t buf[2048];
 
     while (running_.load()) {
@@ -144,6 +215,26 @@ void DiscoveryService::RunLoop() {
             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_beacon).count() >= 2000) {
             SendBeacon();
             last_beacon = now;
+        }
+
+        bool invite_active = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (active_invite_id_ != 0) {
+                if (now <= invite_until_) {
+                    invite_active = true;
+                } else {
+                    active_invite_id_ = 0;
+                    active_invite_key_.clear();
+                    invite_extra_targets_.clear();
+                }
+            }
+        }
+        if (invite_active &&
+            (trigger_invite_.exchange(false) ||
+             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_invite).count() >= 800)) {
+            SendGroupInvite();
+            last_invite = now;
         }
 
         SocketHandle s = sock_;
@@ -165,7 +256,27 @@ void DiscoveryService::RunLoop() {
 #endif
             int n = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0,
                              reinterpret_cast<struct sockaddr*>(&src), &srclen);
-            if (n > 0) {
+            if (n >= 4) {
+                uint32_t magic = uint32_t(buf[0]) | (uint32_t(buf[1]) << 8) |
+                                 (uint32_t(buf[2]) << 16) | (uint32_t(buf[3]) << 24);
+                const char* ip_cstr = inet_ntoa(src.sin_addr);
+                if (!ip_cstr) continue;
+
+                if (magic == kInviteMagic) {
+                    InviteReceivedFn icb;
+                    {
+                        std::lock_guard<std::mutex> lock(state_mutex_);
+                        icb = on_invite_;
+                    }
+                    GroupInvitePacket invite;
+                    if (DecodeGroupInvitePacket(buf, static_cast<size_t>(n), invite)) {
+                        if (invite.machine_id != local_id_ && icb) {
+                            icb(invite, ip_cstr);
+                        }
+                    }
+                    continue;
+                }
+
                 crypto::Key32 key;
                 PeerDiscoveredFn cb;
                 {
@@ -177,8 +288,6 @@ void DiscoveryService::RunLoop() {
                 bool auth_ok = false;
                 if (DecodeDiscoveryBeacon(buf, static_cast<size_t>(n), key, beacon, auth_ok)) {
                     if (beacon.machine_id == local_id_) continue;
-                    const char* ip_cstr = inet_ntoa(src.sin_addr);
-                    if (!ip_cstr) continue;
 
                     DiscoveredPeer dp;
                     dp.machine_id = beacon.machine_id;

@@ -45,6 +45,8 @@ enum class IpcType : uint16_t {
     SendFilesToPeer = 46,
 
     FocusGlow = 50,
+    SendGroupInvite = 51,
+    GroupInviteReceived = 52,
 };
 
 struct IpcMessage {
