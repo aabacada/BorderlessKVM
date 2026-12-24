@@ -27,18 +27,18 @@ Point2D GetCursorPosPoint() {
     return Point2D{pt.x, pt.y};
 }
 
-void InjectMouseMoveRel(int32_t dx, int32_t dy) {
-    if (dx == 0 && dy == 0) return;
+bool InjectMouseMoveRel(int32_t dx, int32_t dy) {
+    if (dx == 0 && dy == 0) return true;
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dx = dx;
     in.mi.dy = dy;
     in.mi.dwFlags = MOUSEEVENTF_MOVE;
     in.mi.dwExtraInfo = kBkvmExtraInfo;
-    SendInput(1, &in, sizeof(in));
+    return SendInput(1, &in, sizeof(in)) == 1;
 }
 
-void InjectMouseMoveAbs(int32_t x, int32_t y) {
+bool InjectMouseMoveAbs(int32_t x, int32_t y) {
     ScreenRect vs = GetVirtualScreenRect();
     int32_t nx = 0;
     int32_t ny = 0;
@@ -59,7 +59,7 @@ void InjectMouseMoveAbs(int32_t x, int32_t y) {
     in.mi.dy = ny;
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     in.mi.dwExtraInfo = kBkvmExtraInfo;
-    SendInput(1, &in, sizeof(in));
+    return SendInput(1, &in, sizeof(in)) == 1;
 }
 
 bool MoveCursorToPointSafe(int32_t x, int32_t y) {
@@ -82,7 +82,7 @@ bool MoveCursorToPointSafe(int32_t x, int32_t y) {
     return ok != FALSE;
 }
 
-void InjectMouseButton(MouseButtonKind button, bool is_down) {
+bool InjectMouseButton(MouseButtonKind button, bool is_down) {
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dwExtraInfo = kBkvmExtraInfo;
@@ -105,21 +105,21 @@ void InjectMouseButton(MouseButtonKind button, bool is_down) {
             in.mi.mouseData = XBUTTON2;
             break;
         default:
-            return;
+            return false;
     }
-    SendInput(1, &in, sizeof(in));
+    return SendInput(1, &in, sizeof(in)) == 1;
 }
 
-void InjectMouseWheel(int32_t delta, bool horizontal) {
+bool InjectMouseWheel(int32_t delta, bool horizontal) {
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
     in.mi.mouseData = static_cast<DWORD>(delta);
     in.mi.dwExtraInfo = kBkvmExtraInfo;
-    SendInput(1, &in, sizeof(in));
+    return SendInput(1, &in, sizeof(in)) == 1;
 }
 
-void InjectKeyEvent(uint16_t vk, uint16_t scan, bool is_up, bool is_extended) {
+bool InjectKeyEvent(uint16_t vk, uint16_t scan, bool is_up, bool is_extended) {
     INPUT in{};
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
@@ -128,7 +128,7 @@ void InjectKeyEvent(uint16_t vk, uint16_t scan, bool is_up, bool is_extended) {
     if (is_extended) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
     if (is_up) in.ki.dwFlags |= KEYEVENTF_KEYUP;
     in.ki.dwExtraInfo = kBkvmExtraInfo;
-    SendInput(1, &in, sizeof(in));
+    return SendInput(1, &in, sizeof(in)) == 1;
 }
 
 void ReleaseAllModifierKeys() {

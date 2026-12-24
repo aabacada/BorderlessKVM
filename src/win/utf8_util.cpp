@@ -1,7 +1,10 @@
 #include "win/utf8_util.h"
 
 #include <windows.h>
+#include <objbase.h>
 #include <shlobj.h>
+#include <shobjidl.h>
+#include <shlguid.h>
 
 namespace bkvm {
 namespace win {
@@ -106,8 +109,80 @@ std::string GetPasteStageDirUtf8() {
     return WideToUtf8(p);
 }
 
+std::string GetExeDirUtf8() {
+    wchar_t exe[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return ".";
+    std::wstring w(exe, n);
+    size_t pos = w.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) return ".";
+    return WideToUtf8(w.substr(0, pos));
+}
+
+bool EnsureDirectoryExistsUtf8(const std::string& dir_utf8) {
+    if (dir_utf8.empty()) return false;
+    std::wstring w = Utf8ToWide(dir_utf8);
+    if (w.empty()) return false;
+    for (size_t i = 0; i <= w.size(); ++i) {
+        if (i == w.size() || w[i] == L'\\' || w[i] == L'/') {
+            if (i > 2) {
+                std::wstring sub = w.substr(0, i);
+                CreateDirectoryW(sub.c_str(), nullptr);
+            }
+        }
+    }
+    DWORD attr = GetFileAttributesW(w.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 std::string GetDefaultReceiveDirUtf8() {
-    return GetClipCacheDirUtf8();
+    UINT dt = GetDriveTypeW(L"D:\\");
+    DWORD root_attr = GetFileAttributesW(L"D:\\");
+    if (root_attr != INVALID_FILE_ATTRIBUTES &&
+        dt != DRIVE_UNKNOWN && dt != DRIVE_NO_ROOT_DIR && dt != DRIVE_CDROM) {
+        std::wstring d_dir = L"D:\\\u8DE8\u5C4F\u63A5\u6536\u6587\u4EF6"; // D:\跨屏接收文件
+        CreateDirectoryW(d_dir.c_str(), nullptr);
+        DWORD da = GetFileAttributesW(d_dir.c_str());
+        if (da != INVALID_FILE_ATTRIBUTES && (da & FILE_ATTRIBUTE_DIRECTORY)) {
+            return WideToUtf8(d_dir);
+        }
+    }
+    std::string exe_dir = GetExeDirUtf8();
+    return exe_dir.empty() ? "." : exe_dir;
+}
+
+bool CreateDesktopShortcutToDir(const std::string& target_dir_utf8, bool overwrite_if_exists) {
+    if (target_dir_utf8.empty()) return false;
+    EnsureDirectoryExistsUtf8(target_dir_utf8);
+
+    wchar_t desktop[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop))) {
+        return false;
+    }
+    std::wstring lnk_path = std::wstring(desktop) + L"\\\u8DE8\u5C4F\u63A5\u6536\u6587\u4EF6.lnk"; // 跨屏接收文件.lnk
+    if (!overwrite_if_exists && GetFileAttributesW(lnk_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+
+    HRESULT hr_com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool need_uninit = SUCCEEDED(hr_com);
+
+    IShellLinkW* psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void**>(&psl));
+    bool ok = false;
+    if (SUCCEEDED(hr) && psl) {
+        std::wstring target_w = Utf8ToWide(target_dir_utf8);
+        psl->SetPath(target_w.c_str());
+        psl->SetDescription(L"\u65E0\u754C\u952E\u9F20 \u8DE8\u5C4F\u63A5\u6536\u6587\u4EF6\u76EE\u5F55");
+        IPersistFile* ppf = nullptr;
+        if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) && ppf) {
+            ok = SUCCEEDED(ppf->Save(lnk_path.c_str(), TRUE));
+            ppf->Release();
+        }
+        psl->Release();
+    }
+    if (need_uninit) CoUninitialize();
+    return ok;
 }
 
 } // namespace win

@@ -88,6 +88,18 @@ bool IsPathInsideDir(const std::string& path_utf8, const std::string& dir_utf8) 
     return p.size() == d.size() || p[d.size()] == '\\';
 }
 
+void MaybeWarnStandaloneUipiBlock() {
+    if (GetLastError() != ERROR_ACCESS_DENIED) return;
+    static std::atomic<DWORD> last_warn_tick{0};
+    DWORD now = GetTickCount();
+    DWORD prev = last_warn_tick.load();
+    if (prev == 0 || now - prev > 30000) {
+        if (last_warn_tick.compare_exchange_strong(prev, now)) {
+            Logger::Instance().Warn("独立模式下输入注入被系统拦截（可能处于 UAC 安全桌面或高权限管理员窗口）。请在「跨屏与共享」中安装后台服务，或以管理员身份重启。");
+        }
+    }
+}
+
 std::string FormatSizeZh(uint64_t bytes) {
     char buf[64];
     if (bytes >= 1024ULL * 1024 * 1024) {
@@ -161,9 +173,11 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     config_path_utf8_ = win::GetAppDataConfigPathUtf8();
     LoadConfig(config_path_utf8_, cfg_);
     EnsureConfigDefaults(cfg_, win::GetLocalComputerNameUtf8());
-    if (cfg_.receive_dir.empty()) {
+    if (cfg_.receive_dir.empty() || IsPathInsideDir(cfg_.receive_dir, win::GetClipCacheDirUtf8())) {
         cfg_.receive_dir = win::GetDefaultReceiveDirUtf8();
     }
+    win::EnsureDirectoryExistsUtf8(cfg_.receive_dir);
+    win::CreateDesktopShortcutToDir(cfg_.receive_dir, false);
     cfg_.auto_start = win::IsAutoStartEnabled();
     SaveConfig(config_path_utf8_, cfg_);
 
@@ -792,7 +806,7 @@ void MainWindow::StartHookThread() {
         if (!hook_raw_ok_) {
             Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
         }
-        Logger::Instance().Info("无界键鼠 v1.2.4（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
+        Logger::Instance().Info("无界键鼠 v1.2.5（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
     }
 }
 
@@ -1156,7 +1170,7 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                         }
                     }
                 }
-                win::InjectMouseMoveRel(dx, dy);
+                if (!win::InjectMouseMoveRel(dx, dy)) MaybeWarnStandaloneUipiBlock();
             }
             break;
         }
@@ -1177,7 +1191,9 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             uint8_t btn = 0, down = 0;
             if (r.ReadU8(btn) && r.ReadU8(down)) {
                 hook_.NotifyRemoteInputActivity();
-                win::InjectMouseButton(static_cast<MouseButtonKind>(btn), down != 0);
+                if (!win::InjectMouseButton(static_cast<MouseButtonKind>(btn), down != 0)) {
+                    MaybeWarnStandaloneUipiBlock();
+                }
             }
             break;
         }
@@ -1208,7 +1224,9 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                         break;
                     }
                 }
-                win::InjectKeyEvent(vk, scan, is_up != 0, is_ext != 0);
+                if (!win::InjectKeyEvent(vk, scan, is_up != 0, is_ext != 0)) {
+                    MaybeWarnStandaloneUipiBlock();
+                }
             }
             break;
         }
@@ -1380,9 +1398,12 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                 dir = win::GetPasteStageDirUtf8();
                 CleanupDirectoryContents(dir);
             } else {
-                std::lock_guard<std::mutex> clk(cfg_mutex_);
-                dir = cfg_.receive_dir;
+                {
+                    std::lock_guard<std::mutex> clk(cfg_mutex_);
+                    dir = cfg_.receive_dir;
+                }
                 if (dir.empty()) dir = win::GetDefaultReceiveDirUtf8();
+                win::EnsureDirectoryExistsUtf8(dir);
             }
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
@@ -1884,9 +1905,12 @@ void MainWindow::BrowseReceiveDir() {
     if (pidl) {
         wchar_t path[MAX_PATH] = {};
         if (SHGetPathFromIDListW(pidl, path)) {
+            std::string new_dir = win::WideToUtf8(path);
+            win::EnsureDirectoryExistsUtf8(new_dir);
+            win::CreateDesktopShortcutToDir(new_dir, true);
             {
                 std::lock_guard<std::mutex> lk(cfg_mutex_);
-                cfg_.receive_dir = win::WideToUtf8(path);
+                cfg_.receive_dir = new_dir;
             }
             SetWindowTextW(edit_recv_dir_, path);
             SaveConfig(config_path_utf8_, cfg_);

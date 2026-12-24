@@ -40,17 +40,54 @@ constexpr UINT WM_BKVM_W_ENTER_REMOTE = WM_APP + 101;
 constexpr UINT WM_BKVM_W_LEAVE_REMOTE = WM_APP + 102;
 constexpr UINT_PTR kWorkerTimerId = 1;
 
+std::string GetDesktopNameFromHandle(HDESK desk) {
+    if (!desk) return {};
+    wchar_t name[256] = {};
+    DWORD needed = 0;
+    if (GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &needed)) {
+        return WideToUtf8(name);
+    }
+    return {};
+}
+
 std::string GetActiveDesktopName() {
     HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     if (!desk) return "Default";
-    wchar_t name[256] = {};
-    DWORD needed = 0;
-    std::string out = "Default";
-    if (GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &needed)) {
-        out = WideToUtf8(name);
-    }
+    std::string out = GetDesktopNameFromHandle(desk);
+    if (out.empty()) out = "Default";
     CloseDesktop(desk);
     return out;
+}
+
+bool AttachCurrentThreadToInputDesktop(HDESK& attached_desk, std::string& attached_name) {
+    HDESK desk = OpenInputDesktop(0, FALSE,
+                                  DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
+                                  DESKTOP_SWITCHDESKTOP | DESKTOP_HOOKCONTROL);
+    if (!desk) {
+        desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    }
+    if (!desk) {
+        desk = OpenInputDesktop(0, FALSE, MAXIMUM_ALLOWED);
+    }
+    if (!desk) {
+        return attached_desk != nullptr;
+    }
+
+    std::string new_name = GetDesktopNameFromHandle(desk);
+    if (attached_desk && !new_name.empty() && new_name == attached_name) {
+        CloseDesktop(desk);
+        return true;
+    }
+
+    if (SetThreadDesktop(desk)) {
+        if (attached_desk) CloseDesktop(attached_desk);
+        attached_desk = desk;
+        attached_name = new_name;
+        return true;
+    }
+
+    CloseDesktop(desk);
+    return attached_desk != nullptr;
 }
 
 bool IsSecureDesktopName(const std::string& name) {
@@ -70,6 +107,20 @@ std::string JoinStrings(const std::vector<std::string>& v, const std::string& se
     return s;
 }
 
+bool IsPathInsideDir(const std::string& path_utf8, const std::string& dir_utf8) {
+    if (path_utf8.empty() || dir_utf8.empty()) return false;
+    std::string p = path_utf8;
+    std::string d = dir_utf8;
+    std::replace(p.begin(), p.end(), '/', '\\');
+    std::replace(d.begin(), d.end(), '/', '\\');
+    std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    std::transform(d.begin(), d.end(), d.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    while (d.size() > 1 && d.back() == '\\') d.pop_back();
+    if (p.size() < d.size()) return false;
+    if (p.compare(0, d.size(), d) != 0) return false;
+    return p.size() == d.size() || p[d.size()] == '\\';
+}
+
 class WorkerHost {
 public:
     explicit WorkerHost(HINSTANCE hinst) : hinst_(hinst) {}
@@ -87,12 +138,37 @@ private:
         std::vector<uint8_t> payload;
     };
 
+    enum class InjectTaskKind {
+        FocusMove,
+        MouseMoveRel,
+        MouseButton,
+        MouseWheel,
+        KeyEvent,
+        ReleaseKeys,
+    };
+    struct InjectTask {
+        InjectTaskKind kind = InjectTaskKind::MouseMoveRel;
+        uint64_t peer_id = 0;
+        int32_t x_or_dx = 0;
+        int32_t y_or_dy = 0;
+        uint16_t vk = 0;
+        uint16_t scan = 0;
+        uint8_t u8_a = 0;
+        uint8_t u8_b = 0;
+        std::vector<uint16_t> keys;
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     void StartNetwork();
     void StopNetwork();
     void RestartNetwork();
     void EnqueueCtrl(CtrlCmdKind kind, const uint8_t* data = nullptr, size_t len = 0);
     void CtrlThreadLoop();
+
+    void StartInjectThread();
+    void StopInjectThread();
+    void EnqueueInject(InjectTask task);
+    void InjectThreadLoop();
 
     void StartDesktopMonitor();
     void StopDesktopMonitor();
@@ -140,12 +216,19 @@ private:
 
     std::atomic<bool> on_secure_desktop_{false};
     std::string current_desktop_;
+    std::atomic<uint64_t> desktop_epoch_{1};
     std::thread desk_monitor_thread_;
     std::thread hook_thread_;
     std::atomic<bool>* hook_stop_ = nullptr;
     std::atomic<DWORD> hook_tid_{0};
     std::mutex hook_mutex_;
     InputHook* active_hook_ = nullptr;
+
+    std::mutex inject_mutex_;
+    std::condition_variable inject_cv_;
+    std::deque<InjectTask> inject_queue_;
+    std::thread inject_thread_;
+    std::atomic<bool> inject_running_{false};
 
     std::mutex ctrl_mutex_;
     std::condition_variable ctrl_cv_;
@@ -211,6 +294,10 @@ void WorkerHost::LoadConfigFromDisk() {
     AppConfig loaded;
     LoadConfig(config_path_, loaded);
     EnsureConfigDefaults(loaded, GetLocalComputerNameUtf8());
+    if (loaded.receive_dir.empty() || IsPathInsideDir(loaded.receive_dir, GetClipCacheDirUtf8())) {
+        loaded.receive_dir = GetDefaultReceiveDirUtf8();
+    }
+    EnsureDirectoryExistsUtf8(loaded.receive_dir);
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         cfg_ = loaded;
@@ -524,10 +611,10 @@ void WorkerHost::SendLayoutSync(uint64_t target_peer_id) {
 
 void WorkerHost::ReleaseRemoteAndLocalKeys() {
     auto keys = engine_.TakePressedRemoteKeys();
-    for (uint16_t vk : keys) {
-        InjectKeyEvent(vk, 0, true, false);
-    }
-    ReleaseAllModifierKeys();
+    InjectTask t;
+    t.kind = InjectTaskKind::ReleaseKeys;
+    t.keys.assign(keys.begin(), keys.end());
+    EnqueueInject(std::move(t));
 }
 
 void WorkerHost::ReturnToLocal(const Point2D* explicit_restore) {
@@ -633,9 +720,13 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             if (!DecodeFocusMsg(body, len, entry_edge, norm_pos)) break;
             local_screen_ = GetVirtualScreenRect();
             Point2D pt = MapEntryPosition(local_screen_, entry_edge, norm_pos);
-            MoveCursorToPointSafe(pt.x, pt.y);
             enter_focus_tick_.store(GetTickCount());
             entry_edge_.store(static_cast<uint8_t>(entry_edge));
+            InjectTask t;
+            t.kind = InjectTaskKind::FocusMove;
+            t.x_or_dx = pt.x;
+            t.y_or_dy = pt.y;
+            EnqueueInject(std::move(t));
             FocusMode prev = engine_.EnterControlledByRemoteEx(peer_id);
             {
                 std::lock_guard<std::mutex> lk(hook_mutex_);
@@ -707,31 +798,12 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 break;
             }
 
-            POINT cur{};
-            if (GetCursorPos(&cur)) {
-                EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy);
-                if (ec.edge != Edge::None) {
-                    Edge ent = static_cast<Edge>(entry_edge_.load());
-                    if (since_enter < 120 && ec.edge == ent) {
-                        break;
-                    }
-                    std::optional<uint64_t> neighbor;
-                    {
-                        std::lock_guard<std::mutex> lk(layout_mutex_);
-                        neighbor = layout_.FindNeighbor(c.machine_id, ec.edge, GetOnlineIncludingSelf());
-                    }
-                    if (neighbor.has_value()) {
-                        auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
-                        if (mesh_.SendControl(peer_id, MsgType::FocusSwitch, fs.data(), fs.size())) {
-                            engine_.ReturnToLocalIfControlledBy(peer_id);
-                            ReleaseRemoteAndLocalKeys();
-                            SendSnapshot();
-                            break;
-                        }
-                    }
-                }
-            }
-            InjectMouseMoveRel(dx, dy);
+            InjectTask t;
+            t.kind = InjectTaskKind::MouseMoveRel;
+            t.peer_id = peer_id;
+            t.x_or_dx = dx;
+            t.y_or_dy = dy;
+            EnqueueInject(std::move(t));
             break;
         }
         case MsgType::MouseButton: {
@@ -743,7 +815,12 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 std::lock_guard<std::mutex> lk(hook_mutex_);
                 if (active_hook_) active_hook_->NotifyRemoteInputActivity();
             }
-            InjectMouseButton(static_cast<MouseButtonKind>(btn), down != 0);
+            InjectTask t;
+            t.kind = InjectTaskKind::MouseButton;
+            t.peer_id = peer_id;
+            t.u8_a = btn;
+            t.u8_b = down;
+            EnqueueInject(std::move(t));
             break;
         }
         case MsgType::MouseWheel: {
@@ -756,7 +833,12 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 std::lock_guard<std::mutex> lk(hook_mutex_);
                 if (active_hook_) active_hook_->NotifyRemoteInputActivity();
             }
-            InjectMouseWheel(delta, horiz != 0);
+            InjectTask t;
+            t.kind = InjectTaskKind::MouseWheel;
+            t.peer_id = peer_id;
+            t.x_or_dx = delta;
+            t.u8_a = horiz;
+            EnqueueInject(std::move(t));
             break;
         }
         case MsgType::KeyEvent: {
@@ -775,7 +857,14 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                     break;
                 }
             }
-            InjectKeyEvent(vk, scan, is_up != 0, is_ext != 0);
+            InjectTask t;
+            t.kind = InjectTaskKind::KeyEvent;
+            t.peer_id = peer_id;
+            t.vk = vk;
+            t.scan = scan;
+            t.u8_a = is_up;
+            t.u8_b = is_ext;
+            EnqueueInject(std::move(t));
             break;
         }
         case MsgType::ReleaseAllKeys: {
@@ -888,6 +977,7 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 CleanupDirectoryContents(dir);
             } else {
                 if (dir.empty()) dir = GetDefaultReceiveDirUtf8();
+                EnsureDirectoryExistsUtf8(dir);
             }
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
@@ -1131,20 +1221,173 @@ void WorkerHost::CheckNetworkChange() {
     }
 }
 
+void WorkerHost::StartInjectThread() {
+    inject_running_ = true;
+    inject_thread_ = std::thread(&WorkerHost::InjectThreadLoop, this);
+}
+
+void WorkerHost::StopInjectThread() {
+    inject_running_ = false;
+    inject_cv_.notify_all();
+    if (inject_thread_.joinable()) inject_thread_.join();
+    std::lock_guard<std::mutex> lk(inject_mutex_);
+    inject_queue_.clear();
+}
+
+void WorkerHost::EnqueueInject(InjectTask task) {
+    {
+        std::lock_guard<std::mutex> lk(inject_mutex_);
+        if (inject_queue_.size() >= 1024) {
+            inject_queue_.pop_front();
+        }
+        inject_queue_.push_back(std::move(task));
+    }
+    inject_cv_.notify_one();
+}
+
+void WorkerHost::InjectThreadLoop() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    HDESK attached_desk = nullptr;
+    std::string attached_name;
+    uint64_t seen_epoch = 0;
+
+    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+
+    while (inject_running_.load()) {
+        InjectTask task;
+        {
+            std::unique_lock<std::mutex> lk(inject_mutex_);
+            inject_cv_.wait(lk, [this]() {
+                return !inject_running_.load() || !inject_queue_.empty();
+            });
+            if (!inject_running_.load() && inject_queue_.empty()) break;
+            task = std::move(inject_queue_.front());
+            inject_queue_.pop_front();
+        }
+
+        uint64_t cur_epoch = desktop_epoch_.load(std::memory_order_acquire);
+        if (!attached_desk || cur_epoch != seen_epoch) {
+            seen_epoch = cur_epoch;
+            AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+        }
+
+        switch (task.kind) {
+            case InjectTaskKind::FocusMove: {
+                AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                MoveCursorToPointSafe(task.x_or_dx, task.y_or_dy);
+                enter_focus_tick_.store(GetTickCount());
+                break;
+            }
+            case InjectTaskKind::MouseMoveRel: {
+                if (!engine_.IsControlledBy(task.peer_id)) break;
+                ScreenRect local_sr = GetVirtualScreenRect();
+                local_screen_ = local_sr;
+                DWORD since_enter = GetTickCount() - enter_focus_tick_.load();
+
+                POINT cur{};
+                if (!GetCursorPos(&cur)) {
+                    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                }
+                if (GetCursorPos(&cur)) {
+                    EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, task.x_or_dx, task.y_or_dy);
+                    if (ec.edge != Edge::None) {
+                        Edge ent = static_cast<Edge>(entry_edge_.load());
+                        if (since_enter < 120 && ec.edge == ent) {
+                            break;
+                        }
+                        uint64_t self_id = 0;
+                        {
+                            std::lock_guard<std::mutex> lk(cfg_mutex_);
+                            self_id = cfg_.machine_id;
+                        }
+                        std::optional<uint64_t> neighbor;
+                        {
+                            std::lock_guard<std::mutex> lk(layout_mutex_);
+                            neighbor = layout_.FindNeighbor(self_id, ec.edge, GetOnlineIncludingSelf());
+                        }
+                        if (neighbor.has_value()) {
+                            auto fs = EncodeFocusMsg(ec.edge, ec.norm_pos);
+                            if (mesh_.SendControl(task.peer_id, MsgType::FocusSwitch, fs.data(), fs.size())) {
+                                engine_.ReturnToLocalIfControlledBy(task.peer_id);
+                                auto keys = engine_.TakePressedRemoteKeys();
+                                for (uint16_t vk : keys) {
+                                    InjectKeyEvent(vk, 0, true, false);
+                                }
+                                ReleaseAllModifierKeys();
+                                SendSnapshot();
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!InjectMouseMoveRel(task.x_or_dx, task.y_or_dy)) {
+                    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                    InjectMouseMoveRel(task.x_or_dx, task.y_or_dy);
+                }
+                break;
+            }
+            case InjectTaskKind::MouseButton: {
+                if (!engine_.IsControlledBy(task.peer_id)) break;
+                auto btn = static_cast<MouseButtonKind>(task.u8_a);
+                bool down = task.u8_b != 0;
+                if (!InjectMouseButton(btn, down)) {
+                    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                    InjectMouseButton(btn, down);
+                }
+                break;
+            }
+            case InjectTaskKind::MouseWheel: {
+                if (!engine_.IsControlledBy(task.peer_id)) break;
+                bool horiz = task.u8_a != 0;
+                if (!InjectMouseWheel(task.x_or_dx, horiz)) {
+                    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                    InjectMouseWheel(task.x_or_dx, horiz);
+                }
+                break;
+            }
+            case InjectTaskKind::KeyEvent: {
+                if (!engine_.IsControlledBy(task.peer_id)) break;
+                bool is_up = task.u8_a != 0;
+                bool is_ext = task.u8_b != 0;
+                if (!InjectKeyEvent(task.vk, task.scan, is_up, is_ext)) {
+                    AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                    InjectKeyEvent(task.vk, task.scan, is_up, is_ext);
+                }
+                break;
+            }
+            case InjectTaskKind::ReleaseKeys: {
+                AttachCurrentThreadToInputDesktop(attached_desk, attached_name);
+                for (uint16_t vk : task.keys) {
+                    InjectKeyEvent(vk, 0, true, false);
+                }
+                ReleaseAllModifierKeys();
+                break;
+            }
+        }
+    }
+
+    if (attached_desk) {
+        CloseDesktop(attached_desk);
+        attached_desk = nullptr;
+    }
+}
+
 void WorkerHost::StartDesktopMonitor() {
     current_desktop_ = GetActiveDesktopName();
     on_secure_desktop_ = IsSecureDesktopName(current_desktop_);
+    desktop_epoch_.fetch_add(1, std::memory_order_release);
     SwitchHookDesktop(current_desktop_);
 
     desk_monitor_thread_ = std::thread([this]() {
         while (running_.load()) {
-            Sleep(400);
+            Sleep(100);
             if (!running_.load()) break;
             std::string name = GetActiveDesktopName();
             if (name != current_desktop_) {
                 current_desktop_ = name;
                 on_secure_desktop_ = IsSecureDesktopName(name);
-                Logger::Instance().Info("桌面切换至: " + name + (on_secure_desktop_.load() ? "（安全锁屏模式，已禁用剪贴板/文件）" : ""));
+                desktop_epoch_.fetch_add(1, std::memory_order_release);
+                Logger::Instance().Info("桌面切换至: " + name + (on_secure_desktop_.load() ? "（安全/UAC 桌面，已接管输入并暂停剪贴板与文件）" : ""));
                 SwitchHookDesktop(name);
                 SendSnapshot();
             }
@@ -1177,14 +1420,19 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     out_tid->store(GetCurrentThreadId());
 
-    HDESK desk = OpenDesktopW(Utf8ToWide(desktop_name).c_str(), 0, FALSE,
-                              DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS |
-                              DESKTOP_HOOKCONTROL | DESKTOP_SWITCHDESKTOP | DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK);
+    const DWORD desk_rights = DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW |
+                              DESKTOP_WRITEOBJECTS | DESKTOP_HOOKCONTROL;
+    HDESK desk = OpenDesktopW(Utf8ToWide(desktop_name).c_str(), 0, FALSE, desk_rights);
+    if (!desk) {
+        desk = OpenInputDesktop(0, FALSE, desk_rights);
+    }
     if (!desk) {
         desk = OpenInputDesktop(0, FALSE, MAXIMUM_ALLOWED);
     }
-    if (desk) {
-        SetThreadDesktop(desk);
+    if (!desk) {
+        Logger::Instance().Warn("打开目标桌面失败 (" + desktop_name + ", err=" + std::to_string(GetLastError()) + ")");
+    } else if (!SetThreadDesktop(desk)) {
+        Logger::Instance().Warn("绑定钩子线程桌面失败 (" + desktop_name + ", err=" + std::to_string(GetLastError()) + ")");
     }
 
     InputHook hook;
@@ -1349,6 +1597,7 @@ int WorkerHost::Run() {
     running_ = true;
     ctrl_running_ = true;
     ctrl_thread_ = std::thread(&WorkerHost::CtrlThreadLoop, this);
+    StartInjectThread();
 
     ipc_.Start(
         [this](IpcType t, const uint8_t* d, size_t l) { HandleIpcMessage(t, d, l); },
@@ -1367,6 +1616,7 @@ int WorkerHost::Run() {
     running_ = false;
     StopDesktopMonitor();
     StopNetwork();
+    StopInjectThread();
     ipc_.Stop();
     ctrl_running_ = false;
     ctrl_cv_.notify_all();

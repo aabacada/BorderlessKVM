@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.4";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.5";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";
@@ -39,7 +39,7 @@ inline constexpr const char* kChkAutoStart = "开机自动启动（最小化到�
 inline constexpr const char* kBtnRunAdmin = "以管理员身份重新启动";
 inline constexpr const char* kAdminYes = "当前权限：管理员（可操作管理员窗口）";
 inline constexpr const char* kAdminNo = "当前权限：普通用户（如需操作管理员窗口请提权重启）";
-inline constexpr const char* kServiceLabel = "开机锁屏后台服务（可选）：";
+inline constexpr const char* kServiceLabel = "系统后台服务（支持开机锁屏与 UAC 弹窗跨屏控制）：";
 inline constexpr const char* kBtnSvcInstall = "安装服务";
 inline constexpr const char* kBtnSvcStart = "启动";
 inline constexpr const char* kBtnSvcStop = "停止";

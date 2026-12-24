@@ -52,13 +52,16 @@ bool SpawnWorkerInActiveSession(DWORD session_id) {
         self_tok,
         TOKEN_ALL_ACCESS,
         nullptr,
-        SecurityIdentification,
+        SecurityImpersonation,
         TokenPrimary,
         &primary_tok);
     CloseHandle(self_tok);
     if (!dup_ok || !primary_tok) return false;
 
     SetTokenInformation(primary_tok, TokenSessionId, &session_id, sizeof(session_id));
+    DWORD ui_access = 1;
+    SetTokenInformation(primary_tok, static_cast<TOKEN_INFORMATION_CLASS>(26) /* TokenUIAccess */,
+                        &ui_access, sizeof(ui_access));
 
     std::wstring cmd = L"\"";
     cmd += exe;
@@ -66,6 +69,7 @@ bool SpawnWorkerInActiveSession(DWORD session_id) {
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
+    si.dwFlags = STARTF_FORCEOFFFEEDBACK;
     si.lpDesktop = const_cast<wchar_t*>(L"winsta0\\default");
 
     PROCESS_INFORMATION pi{};

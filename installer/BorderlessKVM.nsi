@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 
 !define APP_NAME "无界键鼠"
 !define APP_NAME_EN "BorderlessKVM"
-!define APP_VERSION "1.2.4"
+!define APP_VERSION "1.2.5"
 !define APP_PUBLISHER "BorderlessKVM"
 !define APP_EXE "BorderlessKVM.exe"
 !define SVC_NAME "BorderlessKVMService"
@@ -103,17 +103,17 @@ Section "开机自动启动（最小化到托盘）" SecAutostart
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME_EN}" "$\"$INSTDIR\${APP_EXE}$\" --minimized"
 SectionEnd
 
-Section /o "安装开机锁屏后台服务（可选，默认独立模式）" SecService
-  DetailPrint "正在安装并启动开机锁屏后台服务..."
+Section "安装系统后台服务（支持开机锁屏与 UAC 弹窗跨屏控制，推荐）" SecService
+  DetailPrint "正在安装并启动系统后台服务..."
   nsExec::Exec '"$INSTDIR\${APP_EXE}" --install-service'
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "安装${APP_NAME}核心程序（自动匹配 32 位 / 64 位系统，零运行库依赖，默认独立运行模式）。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "安装${APP_NAME}核心程序（自动匹配 32 位 / 64 位系统，零运行库依赖）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "在桌面创建${APP_NAME}快捷方式。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFirewall} "自动允许 UDP 24800 与 TCP 24801 局域网通信，避免连接被防火墙拦截。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} "登录 Windows 后自动在后台系统托盘中启动${APP_NAME}。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecService} "可选安装 SYSTEM 后台服务，支持在开机锁屏界面跨屏输入密码。不勾选时默认为独立单进程模式，也可随时在设置界面内安装或卸载。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecService} "安装 SYSTEM 后台服务，支持在开机锁屏界面与 UAC 提权弹窗桌面进行跨屏控制（推荐勾选；也可随时在设置界面内安装或卸载）。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -134,6 +134,7 @@ Section "Uninstall"
   DeleteRegKey HKLM "${UNINST_KEY}"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
+  Delete "$DESKTOP\跨屏接收文件.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\卸载${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
