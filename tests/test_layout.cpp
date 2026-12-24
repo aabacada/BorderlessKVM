@@ -37,19 +37,17 @@ bool TestLayout() {
     CHECK_EQ(lm.Order()[0], 2u);
     CHECK_EQ(lm.Order()[1], 1u);
 
-    // 4. Corner dead-zone rejection
+    // 4. Screen corners cross freely without corner dead-zone
     ScreenRect scr{0, 0, 1920, 1080};
-    auto c1 = CheckEdgeCrossing(scr, 1919, 10, 5, 0, true, 48);
-    CHECK_EQ(static_cast<int>(c1.edge), static_cast<int>(Edge::None)); // Top-right close button corner blocked
-    auto c2 = CheckEdgeCrossing(scr, 0, 1070, -5, 0, true, 48);
-    CHECK_EQ(static_cast<int>(c2.edge), static_cast<int>(Edge::None)); // Bottom-left start button corner blocked
-
-    // Same corner allowed when avoid_corners=false
-    auto c3 = CheckEdgeCrossing(scr, 1919, 10, 5, 0, false, 48);
+    auto c1 = CheckEdgeCrossing(scr, 1919, 10, 5, 0);
+    CHECK_EQ(static_cast<int>(c1.edge), static_cast<int>(Edge::Right));
+    auto c2 = CheckEdgeCrossing(scr, 0, 1070, -5, 0);
+    CHECK_EQ(static_cast<int>(c2.edge), static_cast<int>(Edge::Left));
+    auto c3 = CheckEdgeCrossing(scr, 1919, 1075, 5, 0);
     CHECK_EQ(static_cast<int>(c3.edge), static_cast<int>(Edge::Right));
 
     // Mid-right edge crossing succeeds with proper normalized Y
-    auto c4 = CheckEdgeCrossing(scr, 1919, 540, 4, 0, true, 48);
+    auto c4 = CheckEdgeCrossing(scr, 1919, 540, 4, 0);
     CHECK_EQ(static_cast<int>(c4.edge), static_cast<int>(Edge::Right));
     CHECK(std::fabs(c4.norm_pos - 0.5) < 0.01);
 
@@ -60,9 +58,9 @@ bool TestLayout() {
     CHECK(entry.y >= 515 && entry.y <= 525);
 
     // 6. Inclusive edge crossing when clamped delta ends exactly on boundary
-    auto c5 = CheckEdgeCrossing(scr, 1915, 540, 4, 0, true, 48); // nx = 1919 == right
+    auto c5 = CheckEdgeCrossing(scr, 1915, 540, 4, 0); // nx = 1919 == right
     CHECK_EQ(static_cast<int>(c5.edge), static_cast<int>(Edge::Right));
-    auto c6 = CheckEdgeCrossing(scr, 4, 540, -4, 0, true, 48); // nx = 0 == left
+    auto c6 = CheckEdgeCrossing(scr, 4, 540, -4, 0); // nx = 0 == left
     CHECK_EQ(static_cast<int>(c6.edge), static_cast<int>(Edge::Left));
 
     // 7. Deterministic default order when version == 0
@@ -103,6 +101,18 @@ bool TestLayout() {
     CHECK(pe.IsControlledBy(20));
     CHECK(!pe.IsControlling(10));
     CHECK_EQ(pe.GetFocusEpoch(), 2u);
+
+    // 10. Remote paste detection while ControlledByRemote
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 'V', false)); // no Ctrl
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 0xA2, false)); // LCTRL down
+    CHECK(pe.TrackRemoteKeyAndCheckPaste(20, 'V', false)); // Ctrl+V down triggers
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 'V', true)); // keyup does not trigger
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(10, 'V', false)); // wrong peer ignored
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 0xA2, true)); // LCTRL up
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 'V', false)); // Ctrl released -> no trigger
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 0xA0, false)); // LSHIFT down
+    CHECK(pe.TrackRemoteKeyAndCheckPaste(20, 0x2D, false)); // Shift+Insert triggers
+    CHECK(!pe.TrackRemoteKeyAndCheckPaste(20, 0xA0, true)); // LSHIFT up
 
     // Wrong peer must not clear ControlledByRemote(20)
     CHECK(!pe.ReturnToLocalIfControlledBy(10));

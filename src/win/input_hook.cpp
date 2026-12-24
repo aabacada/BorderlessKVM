@@ -216,15 +216,6 @@ bool InputHook::InCooldown() const {
     return static_cast<LONG>(until - now) > 0;
 }
 
-bool InputHook::IsLeftButtonReallyDown() {
-    if (!left_btn_down_) return false;
-    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        left_btn_down_ = false;
-        return false;
-    }
-    return true;
-}
-
 void InputHook::RequestBeginCapture() {
     uint64_t gen = capture_gen_.fetch_add(1) + 1;
     last_bump_edge_ = Edge::None;
@@ -391,12 +382,10 @@ void InputHook::HandleRawMouse(int32_t dx, int32_t dy) {
     POINT cur{};
     if (!GetCursorPos(&cur)) return;
     ScreenRect vs = GetVirtualScreenRect();
-    bool avoid = cb_.is_avoid_corners ? cb_.is_avoid_corners() : true;
-    int dz = cb_.get_corner_deadzone ? cb_.get_corner_deadzone() : 48;
 
-    EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
+    EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy);
     if (ec.edge != Edge::None && cb_.on_local_edge_cross) {
-        if (cb_.on_local_edge_cross(ec.edge, ec.norm_pos, IsLeftButtonReallyDown())) {
+        if (cb_.on_local_edge_cross(ec.edge, ec.norm_pos)) {
             RequestBeginCapture();
         }
     }
@@ -413,10 +402,6 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
     if (ms->dwExtraInfo == kBkvmExtraInfo) {
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
-
-    // Track local left button state for edge drag-and-drop detection
-    if (wParam == WM_LBUTTONDOWN) self->left_btn_down_ = true;
-    else if (wParam == WM_LBUTTONUP) self->left_btn_down_ = false;
 
     const bool is_controlling = self->cb_.is_controlling_remote && self->cb_.is_controlling_remote();
     if (self->capturing_.load() && !is_controlling) {
@@ -514,10 +499,8 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         ScreenRect vs = GetVirtualScreenRect();
         int32_t dx = ms->pt.x - cur.x;
         int32_t dy = ms->pt.y - cur.y;
-        bool avoid = self->cb_.is_avoid_corners ? self->cb_.is_avoid_corners() : true;
-        int dz = self->cb_.get_corner_deadzone ? self->cb_.get_corner_deadzone() : 48;
 
-        EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy, avoid, dz);
+        EdgeCrossing ec = CheckEdgeCrossing(vs, cur.x, cur.y, dx, dy);
 
         // Consecutive edge-bump fallback for Win7 drivers that clamp ms->pt AND drop/delay WM_INPUT.
         // Require perpendicular motion <= 2px so sliding along a scrollbar doesn't trigger a false cross.
@@ -543,7 +526,7 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
                 self->last_bump_tick_ = now;
                 if (self->bump_count_ >= 2) {
-                    ec = CheckEdgeCrossing(vs, cur.x, cur.y, push_dx, push_dy, avoid, dz);
+                    ec = CheckEdgeCrossing(vs, cur.x, cur.y, push_dx, push_dy);
                     self->bump_count_ = 0;
                 }
             } else {
@@ -556,7 +539,7 @@ LRESULT CALLBACK InputHook::MouseProc(int code, WPARAM wParam, LPARAM lParam) {
         }
 
         if (ec.edge != Edge::None && self->cb_.on_local_edge_cross) {
-            if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos, self->IsLeftButtonReallyDown())) {
+            if (self->cb_.on_local_edge_cross(ec.edge, ec.norm_pos)) {
                 self->RequestBeginCapture();
                 return 1;
             }
@@ -587,24 +570,6 @@ LRESULT CALLBACK InputHook::KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
     if (!is_up && ctrl_down && alt_down && kb->vkCode == VK_HOME && controlling) {
         if (self->cb_.on_emergency_escape) self->cb_.on_emergency_escape();
         return 1;
-    }
-
-    // Global hotkeys (active in both Local and ControllingRemote modes when enabled)
-    if (!is_up && ctrl_down && alt_down &&
-        self->cb_.is_hotkeys_enabled && self->cb_.is_hotkeys_enabled() &&
-        self->cb_.on_hotkey_action) {
-        int cmd = 0;
-        if (kb->vkCode >= '1' && kb->vkCode <= '4') {
-            cmd = static_cast<int>(kb->vkCode - '0'); // 1..4
-        } else if (kb->vkCode == 'L') {
-            cmd = 100; // Lock all PCs
-        } else if (kb->vkCode == 'P') {
-            cmd = 101; // Pause/Resume sharing
-        }
-        if (cmd != 0) {
-            self->cb_.on_hotkey_action(cmd);
-            return 1;
-        }
     }
 
     // On-demand remote file paste intercept in Local mode: Ctrl+V or Shift+Insert

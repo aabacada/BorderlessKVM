@@ -24,7 +24,6 @@ enum class IpcType : uint16_t {
     ClearLogs = 4,
     LogLine = 5,
     LockAll = 6,
-    FocusSlot = 7,
 
     ClipTextLocal = 20,
     ClipTextRemote = 21,
@@ -39,11 +38,10 @@ enum class IpcType : uint16_t {
     PasteKeyPressed = 35,
     SetRemoteOfferActive = 36,
 
-    EdgeDragDetected = 40,
-    EdgeDragSend = 41,
     TransferProgress = 42,
     TransferComplete = 43,
     CancelTransfer = 44,
+    RemotePullCanceled = 45,
 
     FocusGlow = 50,
 };

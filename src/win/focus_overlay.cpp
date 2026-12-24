@@ -5,7 +5,7 @@ namespace win {
 
 namespace {
 const wchar_t* kOverlayBarClass = L"BorderlessKVMFocusOverlayBar";
-const COLORREF kGlowColor = RGB(0, 174, 255);
+const COLORREF kGlowColor = RGB(239, 44, 44);
 HBRUSH g_glow_brush = nullptr;
 } // namespace
 
@@ -122,7 +122,13 @@ void FocusOverlay::OnTimer() {
         }
         return;
     }
-    BYTE alpha = static_cast<BYTE>(kInitialAlpha * (kMaxFadeSteps - fade_step_) / kMaxFadeSteps);
+    const int hold_steps = kMaxFadeSteps / 2;
+    BYTE alpha = kInitialAlpha;
+    if (fade_step_ > hold_steps) {
+        int rem = kMaxFadeSteps - fade_step_;
+        int fade_span = kMaxFadeSteps - hold_steps;
+        alpha = static_cast<BYTE>(kInitialAlpha * rem / fade_span);
+    }
     for (int i = 0; i < 4; ++i) {
         if (bars_[i]) SetLayeredWindowAttributes(bars_[i], 0, alpha, LWA_ALPHA);
     }

@@ -42,10 +42,12 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static HGLOBAL BuildHDropGlobal(const std::vector<std::string>& paths_utf8);
+    static bool OpenClipboardWithRetry(HWND hwnd, int max_attempts = 12, int delay_ms = 12);
     void HandleClipboardUpdate();
 
     HWND hwnd_ = nullptr;
     UINT offer_fmt_ = 0;
+    UINT drop_effect_fmt_ = 0;
     ClipboardCallbacks cb_;
     DWORD ignore_seq_ = 0;
     bool ignoring_self_ = false;

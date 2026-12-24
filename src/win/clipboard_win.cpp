@@ -22,6 +22,7 @@ bool ClipboardMonitor::Start(HINSTANCE hinst, ClipboardCallbacks callbacks) {
     Stop();
     cb_ = std::move(callbacks);
     offer_fmt_ = RegisterClipboardFormatW(kPrivateOfferFormatName);
+    drop_effect_fmt_ = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -42,6 +43,15 @@ void ClipboardMonitor::Stop() {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
+}
+
+bool ClipboardMonitor::OpenClipboardWithRetry(HWND hwnd, int max_attempts, int delay_ms) {
+    if (!hwnd) return false;
+    for (int i = 0; i < max_attempts; ++i) {
+        if (OpenClipboard(hwnd)) return true;
+        if (i + 1 < max_attempts) Sleep(delay_ms);
+    }
+    return false;
 }
 
 LRESULT CALLBACK ClipboardMonitor::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -78,7 +88,7 @@ void ClipboardMonitor::HandleClipboardUpdate() {
         if (cb_.on_offer_invalidated) cb_.on_offer_invalidated();
     }
 
-    if (!OpenClipboard(hwnd_)) return;
+    if (!OpenClipboardWithRetry(hwnd_)) return;
 
     // Priority: Files -> Image -> Text
     if (IsClipboardFormatAvailable(CF_HDROP) && cb_.on_files) {
@@ -168,7 +178,7 @@ bool ClipboardMonitor::SetTextUtf8(const std::string& text_utf8) {
     ClearPendingOffer();
     std::wstring w = Utf8ToWide(text_utf8);
     ignoring_self_ = true;
-    if (!OpenClipboard(hwnd_)) {
+    if (!OpenClipboardWithRetry(hwnd_)) {
         ignoring_self_ = false;
         return false;
     }
@@ -196,7 +206,7 @@ bool ClipboardMonitor::SetImageDib(const std::vector<uint8_t>& dib_bytes) {
     if (!hwnd_ || dib_bytes.empty()) return false;
     ClearPendingOffer();
     ignoring_self_ = true;
-    if (!OpenClipboard(hwnd_)) {
+    if (!OpenClipboardWithRetry(hwnd_)) {
         ignoring_self_ = false;
         return false;
     }
@@ -225,7 +235,7 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
     if (!mem) return false;
 
     ignoring_self_ = true;
-    if (!OpenClipboard(hwnd_)) {
+    if (!OpenClipboardWithRetry(hwnd_)) {
         GlobalFree(mem);
         ignoring_self_ = false;
         return false;
@@ -237,6 +247,21 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
         ignoring_self_ = false;
         return false;
     }
+    if (drop_effect_fmt_ != 0) {
+        HGLOBAL eff = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+        if (eff) {
+            auto* dst = static_cast<DWORD*>(GlobalLock(eff));
+            if (dst) {
+                *dst = DROPEFFECT_COPY;
+                GlobalUnlock(eff);
+                if (!SetClipboardData(drop_effect_fmt_, eff)) {
+                    GlobalFree(eff);
+                }
+            } else {
+                GlobalFree(eff);
+            }
+        }
+    }
     ClearPendingOffer();
     ignore_seq_ = GetClipboardSequenceNumber();
     CloseClipboard();
@@ -247,7 +272,7 @@ bool ClipboardMonitor::SetFilesUtf8(const std::vector<std::string>& paths_utf8) 
 bool ClipboardMonitor::SetPrivateFileOffer(uint64_t offer_id, uint64_t peer_id, uint64_t total_bytes) {
     if (!hwnd_ || offer_fmt_ == 0) return false;
     ignoring_self_ = true;
-    if (!OpenClipboard(hwnd_)) {
+    if (!OpenClipboardWithRetry(hwnd_)) {
         ignoring_self_ = false;
         return false;
     }
@@ -259,7 +284,9 @@ bool ClipboardMonitor::SetPrivateFileOffer(uint64_t offer_id, uint64_t peer_id, 
         if (dst) {
             *dst = offer_id;
             GlobalUnlock(mem);
-            SetClipboardData(offer_fmt_, mem);
+            if (!SetClipboardData(offer_fmt_, mem)) {
+                GlobalFree(mem);
+            }
         } else {
             GlobalFree(mem);
         }

@@ -61,19 +61,8 @@ bool IsSecureDesktopName(const std::string& name) {
     return lower != "default";
 }
 
-void ApplyMouseSensitivity(int32_t& dx, int32_t& dy,
-                           const ScreenRect& controller_sr,
-                           const ScreenRect& local_sr,
-                           bool auto_match,
-                           int pct) {
+void ApplyMouseSensitivity(int32_t& dx, int32_t& dy, int pct) {
     double scale = static_cast<double>(std::clamp(pct, 50, 200)) / 100.0;
-    if (auto_match && controller_sr.valid() && local_sr.valid()) {
-        double rx = static_cast<double>(local_sr.width) / static_cast<double>(controller_sr.width);
-        double ry = static_cast<double>(local_sr.height) / static_cast<double>(controller_sr.height);
-        double auto_s = std::sqrt(rx * ry);
-        auto_s = std::clamp(auto_s, 0.4, 2.5);
-        scale *= auto_s;
-    }
     if (std::abs(scale - 1.0) > 0.01) {
         int32_t ndx = static_cast<int32_t>(std::llround(static_cast<double>(dx) * scale));
         int32_t ndy = static_cast<int32_t>(std::llround(static_cast<double>(dy) * scale));
@@ -127,13 +116,10 @@ private:
     void SendLayoutSync(uint64_t target_peer_id = 0);
     void SendSnapshot();
     void CheckNetworkChange();
-    void ExecuteHotkey(int cmd);
-    void TryEnterRemoteSlot(size_t slot_idx);
     bool SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm_pos);
     void ReturnToLocal(const Point2D* explicit_restore = nullptr);
     void ReleaseRemoteAndLocalKeys();
     std::vector<MachineInfo> GetOnlineIncludingSelf();
-    ScreenRect GetPeerScreen(uint64_t peer_id);
 
     void LoadConfigFromDisk();
     void SaveConfigToDisk();
@@ -145,6 +131,7 @@ private:
     std::mutex cfg_mutex_;
     AppConfig cfg_;
     std::string config_path_;
+    std::string user_clip_cache_dir_;
     crypto::Key32 master_key_{};
     ScreenRect local_screen_;
     std::string last_ips_key_;
@@ -235,9 +222,6 @@ void WorkerHost::LoadConfigFromDisk() {
     AppConfig loaded;
     LoadConfig(config_path_, loaded);
     EnsureConfigDefaults(loaded, GetLocalComputerNameUtf8());
-    if (loaded.receive_dir.empty()) {
-        loaded.receive_dir = GetDefaultReceiveDirUtf8();
-    }
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         cfg_ = loaded;
@@ -293,15 +277,6 @@ std::vector<MachineInfo> WorkerHost::GetOnlineIncludingSelf() {
         }
     }
     return out;
-}
-
-ScreenRect WorkerHost::GetPeerScreen(uint64_t peer_id) {
-    std::lock_guard<std::mutex> lk(peers_mutex_);
-    auto it = peers_.find(peer_id);
-    if (it != peers_.end() && it->second.virtual_screen.valid()) {
-        return it->second.virtual_screen;
-    }
-    return local_screen_;
 }
 
 void WorkerHost::StartNetwork() {
@@ -437,7 +412,7 @@ void WorkerHost::CtrlThreadLoop() {
             RestartNetwork();
         } else if (cmd.kind == CtrlCmdKind::UpdateConfig) {
             ByteReader r(cmd.payload.data(), cmd.payload.size());
-            std::string name, key_str, recv_dir;
+            std::string name, key_str, clip_cache_dir;
             uint16_t udp_port = kDefaultUdpPort, tcp_port = kDefaultTcpPort;
             uint8_t mode_u8 = 0;
             uint64_t layout_ver = 0;
@@ -445,9 +420,8 @@ void WorkerHost::CtrlThreadLoop() {
             std::vector<uint64_t> order;
             uint32_t manual_cnt = 0;
             std::vector<std::string> manuals;
-            uint8_t enable_sh = 1, avoid_c = 1, share_txt = 1, share_img = 1, share_files = 1, edge_dd = 1;
-            uint8_t enable_hk = 1, show_glow = 1, auto_sens = 1;
-            int32_t dz = 48, sens_pct = 100;
+            uint8_t enable_sh = 1, share_txt = 1, share_img = 1, share_files = 1, show_glow = 1;
+            int32_t sens_pct = 100;
 
             if (!r.ReadString(name, 256) || !r.ReadString(key_str, 256) ||
                 !r.ReadU16(udp_port) || !r.ReadU16(tcp_port) ||
@@ -466,11 +440,9 @@ void WorkerHost::CtrlThreadLoop() {
                 if (!r.ReadString(mp, 256)) break;
                 manuals.push_back(mp);
             }
-            if (!r.ReadU8(enable_sh) || !r.ReadU8(avoid_c) || !r.ReadI32(dz) ||
-                !r.ReadU8(share_txt) || !r.ReadU8(share_img) || !r.ReadU8(share_files) ||
-                !r.ReadU8(edge_dd) || !r.ReadString(recv_dir, 1024) ||
-                !r.ReadU8(enable_hk) || !r.ReadU8(show_glow) ||
-                !r.ReadU8(auto_sens) || !r.ReadI32(sens_pct)) {
+            if (!r.ReadU8(enable_sh) || !r.ReadU8(share_txt) || !r.ReadU8(share_img) ||
+                !r.ReadU8(share_files) || !r.ReadU8(show_glow) || !r.ReadI32(sens_pct) ||
+                !r.ReadString(clip_cache_dir, 1024)) {
                 continue;
             }
 
@@ -493,17 +465,14 @@ void WorkerHost::CtrlThreadLoop() {
                 cfg_.layout_order = order;
                 cfg_.manual_peers = manuals;
                 cfg_.enable_sharing = (enable_sh != 0);
-                cfg_.avoid_corners = (avoid_c != 0);
-                cfg_.corner_deadzone_px = std::clamp(dz, 0, 200);
                 cfg_.share_clipboard_text = (share_txt != 0);
                 cfg_.share_clipboard_image = (share_img != 0);
                 cfg_.share_files = (share_files != 0);
-                cfg_.enable_edge_drag_drop = (edge_dd != 0);
-                if (!recv_dir.empty()) cfg_.receive_dir = recv_dir;
-                cfg_.enable_hotkeys = (enable_hk != 0);
                 cfg_.show_focus_glow = (show_glow != 0);
-                cfg_.auto_mouse_sensitivity = (auto_sens != 0);
                 cfg_.mouse_sensitivity_pct = std::clamp(sens_pct, 50, 200);
+                if (!clip_cache_dir.empty()) {
+                    user_clip_cache_dir_ = clip_cache_dir;
+                }
                 if (need_restart) {
                     master_key_ = crypto::DeriveMasterKey(cfg_.security_key);
                 }
@@ -603,59 +572,6 @@ bool WorkerHost::SwitchControlTo(uint64_t target_id, Edge exit_edge, double norm
     }
     SendSnapshot();
     return true;
-}
-
-void WorkerHost::TryEnterRemoteSlot(size_t slot_idx) {
-    uint64_t target_id = 0;
-    uint64_t self_id = 0;
-    {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        self_id = cfg_.machine_id;
-    }
-    {
-        std::lock_guard<std::mutex> lk(layout_mutex_);
-        auto slots = layout_.BuildSlots();
-        if (slot_idx >= slots.size()) return;
-        target_id = slots[slot_idx];
-    }
-    if (target_id == 0) return;
-    if (target_id == self_id) {
-        ReturnToLocal();
-        return;
-    }
-    if (!mesh_.IsPeerConnected(target_id)) return;
-
-    uint64_t prev_target = engine_.GetTargetId();
-    if (prev_target != 0 && prev_target != target_id && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-        mesh_.SendControl(prev_target, MsgType::ReleaseAllKeys, nullptr, 0);
-        mesh_.SendControl(prev_target, MsgType::FocusLeave, nullptr, 0);
-    }
-    if (SwitchControlTo(target_id, Edge::Right, 0.5)) {
-        std::lock_guard<std::mutex> lk(hook_mutex_);
-        if (active_hook_) active_hook_->RequestBeginCapture();
-    }
-}
-
-void WorkerHost::ExecuteHotkey(int cmd) {
-    if (cmd >= 1 && cmd <= 4) {
-        TryEnterRemoteSlot(static_cast<size_t>(cmd - 1));
-    } else if (cmd == 100) {
-        // Lock all PCs
-        mesh_.BroadcastControl(MsgType::LockScreen, nullptr, 0);
-        LockLocalWorkstation();
-    } else if (cmd == 101) {
-        bool now_enabled = true;
-        {
-            std::lock_guard<std::mutex> lk(cfg_mutex_);
-            cfg_.enable_sharing = !cfg_.enable_sharing;
-            now_enabled = cfg_.enable_sharing;
-        }
-        if (!now_enabled && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-            ReturnToLocal();
-        }
-        SaveConfigToDisk();
-        SendSnapshot();
-    }
 }
 
 void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType type, const uint8_t* body, size_t len) {
@@ -784,12 +700,11 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 break;
             }
 
-            ScreenRect ctrl_sr = GetPeerScreen(peer_id);
-            ApplyMouseSensitivity(dx, dy, ctrl_sr, local_sr, c.auto_mouse_sensitivity, c.mouse_sensitivity_pct);
+            ApplyMouseSensitivity(dx, dy, c.mouse_sensitivity_pct);
 
             POINT cur{};
             if (GetCursorPos(&cur)) {
-                EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy, c.avoid_corners, c.corner_deadzone_px);
+                EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy);
                 if (ec.edge != Edge::None) {
                     Edge ent = static_cast<Edge>(entry_edge_.load());
                     if (since_enter < 120 && ec.edge == ent) {
@@ -837,8 +752,12 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
             uint16_t vk = 0, scan = 0;
             uint8_t is_up = 0, is_ext = 0;
             if (!r.ReadU16(vk) || !r.ReadU16(scan) || !r.ReadU8(is_up) || !r.ReadU8(is_ext)) break;
-            if (is_up) engine_.TrackLocalKeyReleased(vk);
-            else engine_.TrackLocalKeyPressed(vk);
+            if (engine_.TrackRemoteKeyAndCheckPaste(peer_id, vk, is_up != 0)) {
+                if (has_remote_file_offer_.load() && c.share_files && !on_secure_desktop_.load()) {
+                    ipc_.Send(IpcType::PasteKeyPressed, nullptr, 0);
+                    break;
+                }
+            }
             InjectKeyEvent(vk, scan, is_up != 0, is_ext != 0);
             break;
         }
@@ -892,10 +811,16 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                 std::lock_guard<std::mutex> lk(offer_mutex_);
                 if (active_local_offer_id_ == oid) paths = active_local_offer_paths_;
             }
-            if (paths.empty()) break;
+            if (paths.empty()) {
+                Logger::Instance().Warn("收到远端文件拉取请求，但本地文件清单已过期。");
+                ByteWriter cw;
+                cw.WriteU64(0);
+                mesh_.SendControl(peer_id, MsgType::FileTransferCancel, cw.Data().data(), cw.Data().size());
+                break;
+            }
             uint64_t htid = crypto::RandomUint64();
             std::thread([this, htid, peer_id, paths]() {
-                file_sender_.SendFiles(
+                bool ok = file_sender_.SendFiles(
                     htid, peer_id, FileTransferMode::ClipPaste, paths,
                     [this, peer_id](MsgType mt, const uint8_t* b, size_t l) {
                         return mesh_.SendData(peer_id, mt, b, l);
@@ -918,19 +843,23 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
                         pw.WriteString(p.error_message);
                         ipc_.Send(IpcType::TransferProgress, pw.Data().data(), pw.Data().size());
                     });
+                if (!ok) {
+                    ByteWriter cw;
+                    cw.WriteU64(0);
+                    mesh_.SendControl(peer_id, MsgType::FileTransferCancel, cw.Data().data(), cw.Data().size());
+                }
             }).detach();
             break;
         }
         case MsgType::FileTransferStart: {
             if (on_secure_desktop_.load()) break;
-            std::string dir = c.receive_dir;
-            ByteReader r(body, len);
-            uint64_t htid = 0;
-            uint8_t mode_u8 = 0;
-            if (r.ReadU64(htid) && r.ReadU8(mode_u8) && mode_u8 == 0) {
-                dir = GetClipCacheDirUtf8();
-                CleanupDirectoryContents(dir);
+            std::string dir;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mutex_);
+                dir = user_clip_cache_dir_;
             }
+            if (dir.empty()) dir = GetClipCacheDirUtf8();
+            CleanupDirectoryContents(dir);
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
         }
@@ -946,9 +875,16 @@ void WorkerHost::HandleMeshMessage(uint64_t peer_id, ChannelType ch, MsgType typ
         case MsgType::FileTransferComplete:
             file_receiver_.HandleComplete(peer_id, body, len);
             break;
-        case MsgType::FileTransferCancel:
-            file_receiver_.HandleCancel(peer_id, body, len);
+        case MsgType::FileTransferCancel: {
+            ByteReader r(body, len);
+            uint64_t ctid = 0;
+            if (r.ReadU64(ctid) && ctid == 0) {
+                ipc_.Send(IpcType::RemotePullCanceled, nullptr, 0);
+            } else {
+                file_receiver_.HandleCancel(peer_id, body, len);
+            }
             break;
+        }
         default:
             break;
     }
@@ -967,14 +903,9 @@ void WorkerHost::HandleIpcMessage(IpcType type, const uint8_t* data, size_t len)
             Logger::Instance().Clear();
             break;
         case IpcType::LockAll:
-            ExecuteHotkey(100);
+            mesh_.BroadcastControl(MsgType::LockScreen, nullptr, 0);
+            LockLocalWorkstation();
             break;
-        case IpcType::FocusSlot: {
-            ByteReader r(data, len);
-            uint8_t slot = 0;
-            if (r.ReadU8(slot)) TryEnterRemoteSlot(slot);
-            break;
-        }
         case IpcType::ClipTextLocal: {
             if (!on_secure_desktop_.load()) {
                 mesh_.BroadcastControl(MsgType::ClipText, data, len);
@@ -1038,47 +969,9 @@ void WorkerHost::HandleIpcMessage(IpcType type, const uint8_t* data, size_t len)
             if (!r.ReadU64(oid) || !r.ReadU64(peer_id)) break;
             ByteWriter w;
             w.WriteU64(oid);
-            mesh_.SendControl(peer_id, MsgType::FileClipRequest, w.Data().data(), w.Data().size());
-            break;
-        }
-        case IpcType::EdgeDragSend: {
-            ByteReader r(data, len);
-            uint64_t peer_id = 0;
-            uint32_t cnt = 0;
-            if (!r.ReadU64(peer_id) || !r.ReadU32(cnt) || cnt > 4096) break;
-            std::vector<std::string> paths;
-            for (uint32_t i = 0; i < cnt; ++i) {
-                std::string p;
-                if (!r.ReadString(p, 4096)) break;
-                paths.push_back(p);
+            if (!mesh_.SendControl(peer_id, MsgType::FileClipRequest, w.Data().data(), w.Data().size())) {
+                ipc_.Send(IpcType::RemotePullCanceled, nullptr, 0);
             }
-            if (paths.empty()) break;
-            uint64_t htid = crypto::RandomUint64();
-            std::thread([this, htid, peer_id, paths]() {
-                file_sender_.SendFiles(
-                    htid, peer_id, FileTransferMode::DragDrop, paths,
-                    [this, peer_id](MsgType mt, const uint8_t* b, size_t l) {
-                        return mesh_.SendData(peer_id, mt, b, l);
-                    },
-                    [this](const FileTransferProgress& p) {
-                        ByteWriter pw;
-                        pw.WriteU64(p.transfer_id);
-                        pw.WriteU64(p.peer_id);
-                        pw.WriteU8(p.is_sending ? 1 : 0);
-                        pw.WriteU8(static_cast<uint8_t>(p.mode));
-                        pw.WriteString(p.current_name);
-                        pw.WriteU64(p.bytes_done);
-                        pw.WriteU64(p.total_bytes);
-                        pw.WriteU32(p.files_done);
-                        pw.WriteU32(p.total_files);
-                        pw.WriteF64(p.bytes_per_sec);
-                        pw.WriteU8(p.finished ? 1 : 0);
-                        pw.WriteU8(p.canceled ? 1 : 0);
-                        pw.WriteU8(p.failed ? 1 : 0);
-                        pw.WriteString(p.error_message);
-                        ipc_.Send(IpcType::TransferProgress, pw.Data().data(), pw.Data().size());
-                    });
-            }).detach();
             break;
         }
         case IpcType::CancelTransfer: {
@@ -1228,25 +1121,13 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         return cfg_.enable_sharing;
     };
-    cb.is_hotkeys_enabled = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.enable_hotkeys;
-    };
-    cb.is_avoid_corners = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.avoid_corners;
-    };
-    cb.get_corner_deadzone = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.corner_deadzone_px;
-    };
     cb.is_controlling_remote = [this]() {
         return engine_.GetFocusMode() == FocusMode::ControllingRemote;
     };
     cb.is_controlled_by_remote = [this]() {
         return engine_.GetFocusMode() == FocusMode::ControlledByRemote;
     };
-    cb.on_local_edge_cross = [this](Edge edge, double norm_pos, bool is_left_dragging) -> bool {
+    cb.on_local_edge_cross = [this](Edge edge, double norm_pos) -> bool {
         AppConfig c;
         {
             std::lock_guard<std::mutex> lk(cfg_mutex_);
@@ -1258,11 +1139,6 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
             neighbor = layout_.FindNeighbor(c.machine_id, edge, GetOnlineIncludingSelf());
         }
         if (!neighbor.has_value()) return false;
-        if (is_left_dragging && c.enable_edge_drag_drop && c.share_files && !on_secure_desktop_.load()) {
-            ByteWriter w;
-            w.WriteU64(*neighbor);
-            ipc_.Send(IpcType::EdgeDragDetected, w.Data().data(), w.Data().size());
-        }
         return SwitchControlTo(*neighbor, edge, norm_pos);
     };
     cb.on_remote_mouse_rel = [this](int32_t dx, int32_t dy) {
@@ -1301,9 +1177,6 @@ void WorkerHost::HookThreadMain(const std::string& desktop_name, std::atomic<boo
     };
     cb.on_emergency_escape = [this]() {
         ReturnToLocal();
-    };
-    cb.on_hotkey_action = [this](int cmd) {
-        ExecuteHotkey(cmd);
     };
     cb.on_local_paste_key = [this]() -> bool {
         if (!has_remote_file_offer_.load() || on_secure_desktop_.load()) return false;

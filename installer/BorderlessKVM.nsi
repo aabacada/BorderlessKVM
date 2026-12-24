@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 
 !define APP_NAME "无界键鼠"
 !define APP_NAME_EN "BorderlessKVM"
-!define APP_VERSION "1.2.2"
+!define APP_VERSION "1.2.3"
 !define APP_PUBLISHER "BorderlessKVM"
 !define APP_EXE "BorderlessKVM.exe"
 !define SVC_NAME "BorderlessKVMService"

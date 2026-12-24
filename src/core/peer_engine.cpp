@@ -57,6 +57,7 @@ void PeerEngine::EnterControllingRemote(uint64_t target_id) {
     controller_id_ = 0;
     ++focus_epoch_;
     pressed_keys_.clear();
+    remote_ctrl_ = remote_alt_ = remote_shift_ = false;
 }
 
 void PeerEngine::EnterControlledByRemote(uint64_t controller_id) {
@@ -71,6 +72,7 @@ FocusMode PeerEngine::EnterControlledByRemoteEx(uint64_t controller_id) {
     target_id_ = 0;
     ++focus_epoch_;
     pressed_keys_.clear();
+    remote_ctrl_ = remote_alt_ = remote_shift_ = false;
     return prev;
 }
 
@@ -81,6 +83,7 @@ void PeerEngine::ReturnToLocal() {
     controller_id_ = 0;
     ++focus_epoch_;
     pressed_keys_.clear();
+    remote_ctrl_ = remote_alt_ = remote_shift_ = false;
 }
 
 bool PeerEngine::ReturnToLocalIfControlling(uint64_t target_id) {
@@ -93,6 +96,7 @@ bool PeerEngine::ReturnToLocalIfControlling(uint64_t target_id) {
     controller_id_ = 0;
     ++focus_epoch_;
     pressed_keys_.clear();
+    remote_ctrl_ = remote_alt_ = remote_shift_ = false;
     return true;
 }
 
@@ -106,6 +110,7 @@ bool PeerEngine::ReturnToLocalIfControlledBy(uint64_t controller_id) {
     controller_id_ = 0;
     ++focus_epoch_;
     pressed_keys_.clear();
+    remote_ctrl_ = remote_alt_ = remote_shift_ = false;
     return true;
 }
 
@@ -118,6 +123,7 @@ bool PeerEngine::HandlePeerDisconnected(uint64_t peer_id) {
         controller_id_ = 0;
         ++focus_epoch_;
         pressed_keys_.clear();
+        remote_ctrl_ = remote_alt_ = remote_shift_ = false;
         return true;
     }
     return false;
@@ -145,6 +151,44 @@ std::set<uint16_t> PeerEngine::TakePressedRemoteKeys() {
     std::set<uint16_t> copy;
     copy.swap(pressed_keys_);
     return copy;
+}
+
+bool PeerEngine::TrackRemoteKeyAndCheckPaste(uint64_t controller_id, uint16_t vk, bool is_up) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (mode_ != FocusMode::ControlledByRemote || controller_id_ != controller_id) {
+        return false;
+    }
+    constexpr uint16_t kCtrl = 0x11;
+    constexpr uint16_t kLControl = 0xA2;
+    constexpr uint16_t kRControl = 0xA3;
+    constexpr uint16_t kShift = 0x10;
+    constexpr uint16_t kLShift = 0xA0;
+    constexpr uint16_t kRShift = 0xA1;
+    constexpr uint16_t kMenu = 0x12;
+    constexpr uint16_t kLMenu = 0xA4;
+    constexpr uint16_t kRMenu = 0xA5;
+    constexpr uint16_t kInsert = 0x2D;
+
+    if (vk == kCtrl || vk == kLControl || vk == kRControl) {
+        remote_ctrl_ = !is_up;
+        return false;
+    }
+    if (vk == kShift || vk == kLShift || vk == kRShift) {
+        remote_shift_ = !is_up;
+        return false;
+    }
+    if (vk == kMenu || vk == kLMenu || vk == kRMenu) {
+        remote_alt_ = !is_up;
+        return false;
+    }
+    if (!is_up) {
+        bool is_paste = (remote_ctrl_ && !remote_alt_ && !remote_shift_ && vk == 'V') ||
+                        (remote_shift_ && !remote_ctrl_ && !remote_alt_ && vk == kInsert);
+        if (is_paste) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace bkvm

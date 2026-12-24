@@ -36,9 +36,7 @@ Edge OppositeEdge(Edge e) {
 EdgeCrossing CheckEdgeCrossing(
     const ScreenRect& screen,
     int32_t x, int32_t y,
-    int32_t dx, int32_t dy,
-    bool avoid_corners,
-    int corner_deadzone_px) {
+    int32_t dx, int32_t dy) {
     EdgeCrossing result;
     if (!screen.valid()) return result;
 
@@ -47,47 +45,28 @@ EdgeCrossing CheckEdgeCrossing(
     const int32_t top = screen.top;
     const int32_t bottom = screen.bottom() - 1;
 
-    const int32_t dz = avoid_corners ? std::max(0, corner_deadzone_px) : 0;
-
-    auto in_vertical_range = [&](int32_t py) {
-        if (dz == 0) return true;
-        return (py >= screen.top + dz) && (py <= screen.bottom() - 1 - dz);
-    };
-    auto in_horizontal_range = [&](int32_t px) {
-        if (dz == 0) return true;
-        return (px >= screen.left + dz) && (px <= screen.right() - 1 - dz);
-    };
-
     const int32_t nx = x + dx;
     const int32_t ny = y + dy;
 
     if ((x <= left || nx <= left) && dx < 0) {
-        if (in_vertical_range(y)) {
-            result.edge = Edge::Left;
-            result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
-            return result;
-        }
+        result.edge = Edge::Left;
+        result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
+        return result;
     }
     if ((x >= right || nx >= right) && dx > 0) {
-        if (in_vertical_range(y)) {
-            result.edge = Edge::Right;
-            result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
-            return result;
-        }
+        result.edge = Edge::Right;
+        result.norm_pos = Clamp01(double(y - screen.top) / double(std::max(1, screen.height - 1)));
+        return result;
     }
     if ((y <= top || ny <= top) && dy < 0) {
-        if (in_horizontal_range(x)) {
-            result.edge = Edge::Top;
-            result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
-            return result;
-        }
+        result.edge = Edge::Top;
+        result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
+        return result;
     }
     if ((y >= bottom || ny >= bottom) && dy > 0) {
-        if (in_horizontal_range(x)) {
-            result.edge = Edge::Bottom;
-            result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
-            return result;
-        }
+        result.edge = Edge::Bottom;
+        result.norm_pos = Clamp01(double(x - screen.left) / double(std::max(1, screen.width - 1)));
+        return result;
     }
     return result;
 }

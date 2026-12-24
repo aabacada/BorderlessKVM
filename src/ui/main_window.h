@@ -83,14 +83,11 @@ private:
 
     // Core message & input dispatch (standalone)
     void HandleNetworkMessage(uint64_t peer_id, ChannelType ch, MsgType type, const uint8_t* body, size_t len);
-    bool HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_dragging);
+    bool HandleLocalEdgeCross(Edge edge, double norm_pos);
     void LeaveRemoteControlAndRestore(const Point2D& restore_pos, bool notify_peer);
     void HandleEmergencyEscape();
-    void HandleHotkey(int cmd);
-    void FocusSlot(size_t slot_idx);
     void LockAllMachines();
     std::vector<MachineInfo> GetOnlineIncludingSelf();
-    ScreenRect GetPeerScreen(uint64_t peer_id);
 
     // Service IPC mode
     bool TryAttachService();
@@ -103,17 +100,15 @@ private:
     void OnLocalClipboardFiles(const std::vector<std::string>& paths_utf8);
     void TriggerOnDemandFilePull();
     void NotifyServiceOfferActive(bool active);
-    void SendFileClipRequest(uint64_t offer_id, uint64_t peer_id);
+    bool SendFileClipRequest(uint64_t offer_id, uint64_t peer_id);
     void StartOutgoingFileTransfer(uint64_t peer_id, FileTransferMode mode, const std::vector<std::string>& paths_utf8);
     void OnTransferProgressAsync(const FileTransferProgress& p);
     void OnTransferReceiveCompleteAsync(const FileTransferProgress& p);
-    void HandleEdgeDragEvent(uint64_t target_id);
     void ApplyPendingClipboard();
     void SendCtrlVToForeground();
 
     // UI actions
     void OnCommand(int id, int code, HWND ctrl);
-    void BrowseReceiveDir();
     void CopyTextToClipboardSimple(const std::string& text_utf8);
     void StartProbeAsync(const std::string& spec);
     void CheckNetworkChange();
@@ -139,17 +134,12 @@ private:
     // Tab 1: Sharing settings
     std::vector<HWND> tab1_ctrls_;
     HWND chk_enable_sharing_ = nullptr;
-    HWND chk_avoid_corners_ = nullptr;
     HWND chk_clip_text_ = nullptr;
     HWND chk_clip_image_ = nullptr;
     HWND chk_clip_files_ = nullptr;
-    HWND chk_edge_drag_ = nullptr;
-    HWND chk_hotkeys_ = nullptr;
     HWND chk_focus_glow_ = nullptr;
-    HWND chk_auto_sens_ = nullptr;
     HWND slider_sens_ = nullptr;
     HWND lbl_sens_val_ = nullptr;
-    HWND edit_recv_dir_ = nullptr;
     HWND chk_autostart_ = nullptr;
     HWND lbl_service_state_ = nullptr;
     HWND btn_svc_install_ = nullptr;
@@ -221,7 +211,6 @@ private:
     double last_exit_norm_ = 0.5;
     std::atomic<bool> shutting_down_{false};
     std::atomic<uint64_t> next_transfer_id_{1};
-    std::atomic<int64_t> last_edge_drag_ms_{0};
     std::string last_ips_key_;
     DWORD last_resume_tick_ = 0;
 
@@ -247,6 +236,7 @@ private:
     uint64_t active_local_offer_id_ = 0;
     std::vector<std::string> active_local_offer_paths_;
     std::atomic<bool> pull_in_progress_{false};
+    std::atomic<DWORD> pull_start_tick_{0};
     HWND pull_target_hwnd_ = nullptr;
     std::atomic<DWORD> enter_focus_tick_{0};
     std::atomic<uint8_t> entry_edge_{0};

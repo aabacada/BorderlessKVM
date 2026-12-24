@@ -395,15 +395,23 @@ void MeshNetwork::RegisterConnection(std::shared_ptr<Connection> conn) {
         auto& map = (conn->channel_type == ChannelType::Control) ? control_conns_ : data_conns_;
         auto it = map.find(conn->peer_id);
         if (it != map.end() && it->second->alive.load()) {
-            // Deterministic duplicate-connection tie-breaker:
-            // Keep the connection initiated by the smaller machine_id.
-            bool new_preferred = (local_id_ < conn->peer_id) ? conn->initiated_by_local : !conn->initiated_by_local;
-            if (!new_preferred) {
-                accepted = false;
-            } else {
+            if (conn->channel_type == ChannelType::Data) {
+                // Data channels have no heartbeat and may linger half-open across peer restarts/reconnects;
+                // always let a freshly authenticated Data connection replace the previous one.
                 drop_old = it->second;
                 retired_conns_.push_back(drop_old);
                 map[conn->peer_id] = conn;
+            } else {
+                // Deterministic duplicate-connection tie-breaker for Control channel:
+                // Keep the connection initiated by the smaller machine_id.
+                bool new_preferred = (local_id_ < conn->peer_id) ? conn->initiated_by_local : !conn->initiated_by_local;
+                if (!new_preferred) {
+                    accepted = false;
+                } else {
+                    drop_old = it->second;
+                    retired_conns_.push_back(drop_old);
+                    map[conn->peer_id] = conn;
+                }
             }
         } else {
             map[conn->peer_id] = conn;
@@ -524,6 +532,7 @@ void MeshNetwork::ConnectionRecvLoop(std::shared_ptr<Connection> conn) {
 
 void MeshNetwork::OnConnectionClosed(std::shared_ptr<Connection> conn) {
     bool was_registered = false;
+    std::shared_ptr<Connection> stale_data;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         auto& map = (conn->channel_type == ChannelType::Control) ? control_conns_ : data_conns_;
@@ -533,6 +542,17 @@ void MeshNetwork::OnConnectionClosed(std::shared_ptr<Connection> conn) {
             retired_conns_.push_back(conn);
             was_registered = true;
         }
+        if (was_registered && conn->channel_type == ChannelType::Control) {
+            auto dit = data_conns_.find(conn->peer_id);
+            if (dit != data_conns_.end()) {
+                stale_data = dit->second;
+                retired_conns_.push_back(stale_data);
+                data_conns_.erase(dit);
+            }
+        }
+    }
+    if (stale_data) {
+        stale_data->Shutdown();
     }
     if (was_registered && conn->channel_type == ChannelType::Control && callbacks_.on_peer_disconnected) {
         callbacks_.on_peer_disconnected(conn->peer_id);
@@ -611,19 +631,40 @@ std::shared_ptr<MeshNetwork::Connection> MeshNetwork::EnsureDataConnection(uint6
 }
 
 bool MeshNetwork::SendData(uint64_t peer_id, MsgType type, const uint8_t* body, size_t len) {
-    auto conn = EnsureDataConnection(peer_id);
-    if (!conn || !conn->alive.load()) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto conn = EnsureDataConnection(peer_id);
+        if (!conn || !conn->alive.load()) return false;
 
-    std::vector<uint8_t> sealed;
-    std::lock_guard<std::mutex> slock(conn->send_mutex);
-    SocketHandle s = conn->sock.load();
-    if (!conn->alive.load() || s == kInvalidSocket) return false;
-    if (!conn->channel.Seal(type, body, len, sealed, kMaxDataFrameBytes)) return false;
-    if (!SendAll(s, sealed.data(), sealed.size(), &conn->stopping)) {
-        conn->Shutdown();
-        return false;
+        std::vector<uint8_t> sealed;
+        bool need_retry = false;
+        {
+            std::lock_guard<std::mutex> slock(conn->send_mutex);
+            SocketHandle s = conn->sock.load();
+            if (!conn->alive.load() || s == kInvalidSocket) {
+                need_retry = true;
+            } else if (!conn->channel.Seal(type, body, len, sealed, kMaxDataFrameBytes)) {
+                return false;
+            } else if (!SendAll(s, sealed.data(), sealed.size(), &conn->stopping)) {
+                need_retry = true;
+            } else {
+                return true;
+            }
+        }
+        if (need_retry) {
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                auto dit = data_conns_.find(peer_id);
+                if (dit != data_conns_.end() && dit->second.get() == conn.get()) {
+                    retired_conns_.push_back(conn);
+                    data_conns_.erase(dit);
+                }
+            }
+            conn->Shutdown();
+            continue;
+        }
+        break;
     }
-    return true;
+    return false;
 }
 
 void MeshNetwork::MaintenanceLoop() {

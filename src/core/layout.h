@@ -17,9 +17,7 @@ Edge OppositeEdge(Edge e);
 EdgeCrossing CheckEdgeCrossing(
     const ScreenRect& screen,
     int32_t x, int32_t y,
-    int32_t dx, int32_t dy,
-    bool avoid_corners,
-    int corner_deadzone_px);
+    int32_t dx, int32_t dy);
 
 Point2D MapEntryPosition(const ScreenRect& target_screen, Edge entry_edge, double norm_pos);
 

@@ -17,7 +17,7 @@ public:
     bool Create(HINSTANCE hinst);
     void Destroy();
 
-    void Flash(const ScreenRect& screen, DWORD duration_ms = 450);
+    void Flash(const ScreenRect& screen, DWORD duration_ms = 1000);
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -26,7 +26,7 @@ private:
     HWND bars_[4] = {}; // top, bottom, left, right
     UINT_PTR timer_id_ = 0;
     int fade_step_ = 0;
-    static constexpr int kMaxFadeSteps = 12;
+    static constexpr int kMaxFadeSteps = 20;
     static constexpr int kThickness = 8;
     static constexpr BYTE kInitialAlpha = 230;
 };

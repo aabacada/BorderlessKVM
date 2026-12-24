@@ -77,10 +77,15 @@ void MigrateLegacyConfigIfNeeded() {
 std::string GetClipCacheDirUtf8() {
     wchar_t tmp[MAX_PATH] = {};
     DWORD n = GetTempPathW(MAX_PATH, tmp);
-    std::wstring p = (n > 0) ? std::wstring(tmp, n) : std::wstring(L".\\");
-    if (!p.empty() && p.back() != L'\\' && p.back() != L'/') p.push_back(L'\\');
-    p += L"BorderlessKVM\\ClipCache";
-    CreateDirectoryW((p.substr(0, p.find_last_of(L'\\'))).c_str(), nullptr);
+    std::wstring base = (n > 0) ? std::wstring(tmp, n) : std::wstring(L".\\");
+    wchar_t long_buf[MAX_PATH] = {};
+    DWORD ln = GetLongPathNameW(base.c_str(), long_buf, MAX_PATH);
+    if (ln > 0 && ln < MAX_PATH) {
+        base.assign(long_buf, ln);
+    }
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base.push_back(L'\\');
+    std::wstring p = base + L"BorderlessKVM\\ClipCache";
+    CreateDirectoryW((base + L"BorderlessKVM").c_str(), nullptr);
     CreateDirectoryW(p.c_str(), nullptr);
     return WideToUtf8(p);
 }

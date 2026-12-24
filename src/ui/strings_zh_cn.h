@@ -4,7 +4,7 @@ namespace bkvm {
 namespace ui {
 namespace str {
 
-inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.2";
+inline constexpr const char* kAppTitle = "无界键鼠 (BorderlessKVM) v1.2.3";
 inline constexpr const char* kAppName = "无界键鼠";
 
 inline constexpr const char* kTabDevices = "设备与布局";
@@ -28,18 +28,11 @@ inline constexpr const char* kBtnRescan = "重新扫描并重连";
 inline constexpr const char* kKeyMismatchHint = "[安全码不匹配 - 请点击“应用安全码”或核对所有电脑安全码一致] ";
 
 inline constexpr const char* kChkEnableSharing = "启用跨屏键鼠共享";
-inline constexpr const char* kChkAvoidCorners = "避开屏幕四角防误触（靠近关闭/开始按钮时不跨屏）";
 inline constexpr const char* kChkClipText = "共享剪贴板纯文本";
 inline constexpr const char* kChkClipImage = "共享剪贴板图片 / 截图";
 inline constexpr const char* kChkClipFiles = "启用跨机文件按需复制粘贴（粘贴时才传输文件）";
-inline constexpr const char* kChkEdgeDrag = "启用屏幕边缘拖拽传文件（拖出屏幕自动保存到接收目录）";
-inline constexpr const char* kChkHotkeys = "启用全局快捷键 (Ctrl+Alt+1~4 切换设备 / L 锁屏 / P 暂停)";
-inline constexpr const char* kChkFocusGlow = "焦点切换进入本机时显示边框高亮提示";
-inline constexpr const char* kChkAutoSens = "跨分辨率/DPI 自动匹配鼠标灵敏度";
-inline constexpr const char* kManualSensLabel = "手动灵敏度倍率：";
-inline constexpr const char* kRecvDirLabel = "边缘拖拽文件接收目录：";
-inline constexpr const char* kBtnBrowse = "浏览...";
-inline constexpr const char* kBtnOpenDir = "打开目录";
+inline constexpr const char* kChkFocusGlow = "焦点切换进入本机时显示红色边框高亮提示（1秒）";
+inline constexpr const char* kManualSensLabel = "鼠标灵敏度倍率：";
 inline constexpr const char* kChkAutoStart = "开机自动启动（最小化到系统托盘）";
 inline constexpr const char* kBtnRunAdmin = "以管理员身份重新启动";
 inline constexpr const char* kAdminYes = "当前权限：管理员（可操作管理员窗口）";
@@ -60,17 +53,16 @@ inline constexpr const char* kBtnUpdate = "更新选中";
 inline constexpr const char* kBtnRemove = "删除选中";
 inline constexpr const char* kBtnProbe = "测试连通性";
 
-inline constexpr const char* kStatusHint = "紧急收回：Ctrl+Alt+Home | 切换设备：Ctrl+Alt+1~4 | 全部锁屏：Ctrl+Alt+L | 暂停：Ctrl+Alt+P";
+inline constexpr const char* kStatusHint = "提示：如控制远程电脑时无法切回本机，可按 Ctrl+Alt+Home 紧急收回本机控制权。";
 inline constexpr const char* kBtnClearLog = "清空日志";
 inline constexpr const char* kBtnCopyLog = "复制日志";
 
 inline constexpr const char* kTrayOpen = "打开主界面";
 inline constexpr const char* kTrayPause = "暂停跨屏共享";
 inline constexpr const char* kTrayResume = "恢复跨屏共享";
-inline constexpr const char* kTrayLockAll = "锁定所有电脑 (Ctrl+Alt+L)";
+inline constexpr const char* kTrayLockAll = "锁定所有电脑";
 inline constexpr const char* kTrayPasteRemote = "粘贴/拉取远端剪贴板文件";
 inline constexpr const char* kTrayReconnect = "重新连接所有设备";
-inline constexpr const char* kTrayOpenRecv = "打开文件接收目录";
 inline constexpr const char* kTrayRunAdmin = "以管理员身份重新启动";
 inline constexpr const char* kTrayExit = "退出无界键鼠";
 

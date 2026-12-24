@@ -6,7 +6,6 @@
 #include "ui/resource.h"
 #include "ui/strings_zh_cn.h"
 #include "win/dpi.h"
-#include "win/drag_drop_detect.h"
 #include "win/input_inject.h"
 #include "win/service_win.h"
 #include "win/system_win.h"
@@ -16,7 +15,6 @@
 #include <chrono>
 #include <cmath>
 #include <commctrl.h>
-#include <shlobj.h>
 
 namespace bkvm {
 namespace ui {
@@ -36,17 +34,11 @@ enum CtrlId {
     ID_BTN_RESCAN,
 
     ID_CHK_ENABLE_SHARING,
-    ID_CHK_AVOID_CORNERS,
     ID_CHK_CLIP_TEXT,
     ID_CHK_CLIP_IMAGE,
     ID_CHK_CLIP_FILES,
-    ID_CHK_EDGE_DRAG,
-    ID_CHK_HOTKEYS,
     ID_CHK_FOCUS_GLOW,
-    ID_CHK_AUTO_SENS,
     ID_SLIDER_SENS,
-    ID_BTN_BROWSE_RECV,
-    ID_BTN_OPEN_RECV,
     ID_CHK_AUTOSTART,
     ID_BTN_SVC_INSTALL,
     ID_BTN_SVC_START,
@@ -92,18 +84,8 @@ bool IsPathInsideDir(const std::string& path_utf8, const std::string& dir_utf8) 
     return p.size() == d.size() || p[d.size()] == '\\';
 }
 
-void ApplyMouseSensitivity(int32_t& dx, int32_t& dy,
-                           const ScreenRect& controller_sr,
-                           const ScreenRect& local_sr,
-                           bool auto_match,
-                           int pct) {
+void ApplyMouseSensitivity(int32_t& dx, int32_t& dy, int pct) {
     double scale = static_cast<double>(std::clamp(pct, 50, 200)) / 100.0;
-    if (auto_match && controller_sr.valid() && local_sr.valid()) {
-        double rx = static_cast<double>(local_sr.width) / static_cast<double>(controller_sr.width);
-        double ry = static_cast<double>(local_sr.height) / static_cast<double>(controller_sr.height);
-        double auto_s = std::clamp(std::sqrt(rx * ry), 0.4, 2.5);
-        scale *= auto_s;
-    }
     if (std::abs(scale - 1.0) > 0.01) {
         int32_t ndx = static_cast<int32_t>(std::llround(static_cast<double>(dx) * scale));
         int32_t ndy = static_cast<int32_t>(std::llround(static_cast<double>(dy) * scale));
@@ -179,9 +161,6 @@ bool MainWindow::Initialize(HINSTANCE hinst, bool start_minimized) {
     config_path_utf8_ = win::GetAppDataConfigPathUtf8();
     LoadConfig(config_path_utf8_, cfg_);
     EnsureConfigDefaults(cfg_, win::GetLocalComputerNameUtf8());
-    if (cfg_.receive_dir.empty()) {
-        cfg_.receive_dir = win::GetDefaultReceiveDirUtf8();
-    }
     cfg_.auto_start = win::IsAutoStartEnabled();
     SaveConfig(config_path_utf8_, cfg_);
 
@@ -377,16 +356,12 @@ void MainWindow::CreateControls() {
                               ox, oy + sc(372), content_w, sc(132), 0, tab0_ctrls_);
 
     // ---- Tab 1: Sharing settings ----
-    int sy = oy + sc(4);
-    chk_enable_sharing_ = make_ctrl(L"BUTTON", str::kChkEnableSharing, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_ENABLE_SHARING, tab1_ctrls_); sy += sc(26);
-    chk_avoid_corners_ = make_ctrl(L"BUTTON", str::kChkAvoidCorners, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_AVOID_CORNERS, tab1_ctrls_); sy += sc(26);
-    chk_clip_text_ = make_ctrl(L"BUTTON", str::kChkClipText, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_CLIP_TEXT, tab1_ctrls_); sy += sc(26);
-    chk_clip_image_ = make_ctrl(L"BUTTON", str::kChkClipImage, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_CLIP_IMAGE, tab1_ctrls_); sy += sc(26);
-    chk_clip_files_ = make_ctrl(L"BUTTON", str::kChkClipFiles, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_CLIP_FILES, tab1_ctrls_); sy += sc(26);
-    chk_edge_drag_ = make_ctrl(L"BUTTON", str::kChkEdgeDrag, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_EDGE_DRAG, tab1_ctrls_); sy += sc(26);
-    chk_hotkeys_ = make_ctrl(L"BUTTON", str::kChkHotkeys, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_HOTKEYS, tab1_ctrls_); sy += sc(26);
-    chk_focus_glow_ = make_ctrl(L"BUTTON", str::kChkFocusGlow, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_FOCUS_GLOW, tab1_ctrls_); sy += sc(26);
-    chk_auto_sens_ = make_ctrl(L"BUTTON", str::kChkAutoSens, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_AUTO_SENS, tab1_ctrls_); sy += sc(28);
+    int sy = oy + sc(6);
+    chk_enable_sharing_ = make_ctrl(L"BUTTON", str::kChkEnableSharing, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_ENABLE_SHARING, tab1_ctrls_); sy += sc(30);
+    chk_clip_text_ = make_ctrl(L"BUTTON", str::kChkClipText, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_CLIP_TEXT, tab1_ctrls_); sy += sc(30);
+    chk_clip_image_ = make_ctrl(L"BUTTON", str::kChkClipImage, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_CLIP_IMAGE, tab1_ctrls_); sy += sc(30);
+    chk_clip_files_ = make_ctrl(L"BUTTON", str::kChkClipFiles, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_CLIP_FILES, tab1_ctrls_); sy += sc(30);
+    chk_focus_glow_ = make_ctrl(L"BUTTON", str::kChkFocusGlow, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_FOCUS_GLOW, tab1_ctrls_); sy += sc(34);
 
     make_ctrl(L"STATIC", str::kManualSensLabel, SS_LEFT, ox, sy + sc(4), sc(126), sc(20), 0, tab1_ctrls_);
     slider_sens_ = make_ctrl(TRACKBAR_CLASSW, "", TBS_HORZ | TBS_AUTOTICKS,
@@ -396,23 +371,16 @@ void MainWindow::CreateControls() {
     SendMessageW(slider_sens_, TBM_SETPOS, TRUE, cfg_.mouse_sensitivity_pct);
     lbl_sens_val_ = make_ctrl(L"STATIC", std::to_string(cfg_.mouse_sensitivity_pct) + "%",
                               SS_LEFT, ox + sc(380), sy + sc(4), sc(60), sc(20), 0, tab1_ctrls_);
-    sy += sc(34);
+    sy += sc(40);
 
-    make_ctrl(L"STATIC", str::kRecvDirLabel, SS_LEFT, ox, sy, sc(220), sc(20), 0, tab1_ctrls_); sy += sc(21);
-    edit_recv_dir_ = make_ctrl(L"EDIT", cfg_.receive_dir, WS_BORDER | ES_AUTOHSCROLL | ES_READONLY,
-                               ox, sy, content_w - sc(188), sc(25), 0, tab1_ctrls_);
-    make_ctrl(L"BUTTON", str::kBtnBrowse, BS_PUSHBUTTON, ox + content_w - sc(180), sy - 1, sc(84), sc(27), ID_BTN_BROWSE_RECV, tab1_ctrls_);
-    make_ctrl(L"BUTTON", str::kBtnOpenDir, BS_PUSHBUTTON, ox + content_w - sc(88), sy - 1, sc(88), sc(27), ID_BTN_OPEN_RECV, tab1_ctrls_);
-    sy += sc(34);
+    chk_autostart_ = make_ctrl(L"BUTTON", str::kChkAutoStart, BS_AUTOCHECKBOX, ox, sy, content_w, sc(24), ID_CHK_AUTOSTART, tab1_ctrls_); sy += sc(36);
 
-    chk_autostart_ = make_ctrl(L"BUTTON", str::kChkAutoStart, BS_AUTOCHECKBOX, ox, sy, content_w, sc(22), ID_CHK_AUTOSTART, tab1_ctrls_); sy += sc(32);
-
-    lbl_service_state_ = make_ctrl(L"STATIC", str::kServiceLabel, SS_LEFT, ox, sy, content_w, sc(20), 0, tab1_ctrls_); sy += sc(22);
+    lbl_service_state_ = make_ctrl(L"STATIC", str::kServiceLabel, SS_LEFT, ox, sy, content_w, sc(20), 0, tab1_ctrls_); sy += sc(24);
     btn_svc_install_ = make_ctrl(L"BUTTON", str::kBtnSvcInstall, BS_PUSHBUTTON, ox, sy, sc(88), sc(26), ID_BTN_SVC_INSTALL, tab1_ctrls_);
     btn_svc_start_ = make_ctrl(L"BUTTON", str::kBtnSvcStart, BS_PUSHBUTTON, ox + sc(96), sy, sc(68), sc(26), ID_BTN_SVC_START, tab1_ctrls_);
     btn_svc_stop_ = make_ctrl(L"BUTTON", str::kBtnSvcStop, BS_PUSHBUTTON, ox + sc(172), sy, sc(68), sc(26), ID_BTN_SVC_STOP, tab1_ctrls_);
     btn_svc_uninstall_ = make_ctrl(L"BUTTON", str::kBtnSvcUninstall, BS_PUSHBUTTON, ox + sc(248), sy, sc(88), sc(26), ID_BTN_SVC_UNINSTALL, tab1_ctrls_);
-    sy += sc(36);
+    sy += sc(40);
 
     bool is_admin = win::IsRunningAsAdmin();
     lbl_admin_state_ = make_ctrl(L"STATIC", is_admin ? str::kAdminYes : str::kAdminNo, SS_LEFT, ox, sy, content_w - sc(200), sc(20), 0, tab1_ctrls_);
@@ -420,14 +388,10 @@ void MainWindow::CreateControls() {
     if (is_admin) EnableWindow(btn_run_admin_, FALSE);
 
     SendMessageW(chk_enable_sharing_, BM_SETCHECK, cfg_.enable_sharing ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(chk_avoid_corners_, BM_SETCHECK, cfg_.avoid_corners ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_clip_text_, BM_SETCHECK, cfg_.share_clipboard_text ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_clip_image_, BM_SETCHECK, cfg_.share_clipboard_image ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_clip_files_, BM_SETCHECK, cfg_.share_files ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(chk_edge_drag_, BM_SETCHECK, cfg_.enable_edge_drag_drop ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(chk_hotkeys_, BM_SETCHECK, cfg_.enable_hotkeys ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_focus_glow_, BM_SETCHECK, cfg_.show_focus_glow ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(chk_auto_sens_, BM_SETCHECK, cfg_.auto_mouse_sensitivity ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_autostart_, BM_SETCHECK, cfg_.auto_start ? BST_CHECKED : BST_UNCHECKED, 0);
 
     // ---- Tab 2: Network & manual peers ----
@@ -589,15 +553,8 @@ void MainWindow::HandleIpcMessage(win::IpcType type, const uint8_t* data, size_t
             if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PASTE_TRIGGER, 0, 0);
             break;
         }
-        case win::IpcType::EdgeDragDetected: {
-            ByteReader r(data, len);
-            uint64_t tid = 0;
-            if (r.ReadU64(tid) && hwnd_) {
-                auto* ptr = new uint64_t(tid);
-                if (!PostMessageW(hwnd_, WM_BKVM_EDGE_DRAG, 0, reinterpret_cast<LPARAM>(ptr))) {
-                    delete ptr;
-                }
-            }
+        case win::IpcType::RemotePullCanceled: {
+            if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PULL_CANCELED, 0, 0);
             break;
         }
         case win::IpcType::TransferProgress: {
@@ -729,17 +686,12 @@ void MainWindow::PushConfigToService() {
     w.WriteU32(static_cast<uint32_t>(c.manual_peers.size()));
     for (const auto& mp : c.manual_peers) w.WriteString(mp);
     w.WriteU8(c.enable_sharing ? 1 : 0);
-    w.WriteU8(c.avoid_corners ? 1 : 0);
-    w.WriteI32(c.corner_deadzone_px);
     w.WriteU8(c.share_clipboard_text ? 1 : 0);
     w.WriteU8(c.share_clipboard_image ? 1 : 0);
     w.WriteU8(c.share_files ? 1 : 0);
-    w.WriteU8(c.enable_edge_drag_drop ? 1 : 0);
-    w.WriteString(c.receive_dir);
-    w.WriteU8(c.enable_hotkeys ? 1 : 0);
     w.WriteU8(c.show_focus_glow ? 1 : 0);
-    w.WriteU8(c.auto_mouse_sensitivity ? 1 : 0);
     w.WriteI32(c.mouse_sensitivity_pct);
+    w.WriteString(win::GetClipCacheDirUtf8());
     ipc_.Send(win::IpcType::UpdateConfig, w.Data().data(), w.Data().size());
 }
 
@@ -840,7 +792,7 @@ void MainWindow::StartHookThread() {
         if (!hook_raw_ok_) {
             Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
         }
-        Logger::Instance().Info("无界键鼠 v1.2.2（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
+        Logger::Instance().Info("无界键鼠 v1.2.3（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
     }
 }
 
@@ -868,22 +820,10 @@ void MainWindow::HookThreadMain(std::atomic<bool>* stop_flag, std::atomic<DWORD>
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         return cfg_.enable_sharing;
     };
-    hcb.is_hotkeys_enabled = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.enable_hotkeys;
-    };
-    hcb.is_avoid_corners = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.avoid_corners;
-    };
-    hcb.get_corner_deadzone = [this]() {
-        std::lock_guard<std::mutex> lk(cfg_mutex_);
-        return cfg_.corner_deadzone_px;
-    };
     hcb.is_controlling_remote = [this]() { return engine_.GetFocusMode() == FocusMode::ControllingRemote; };
     hcb.is_controlled_by_remote = [this]() { return engine_.GetFocusMode() == FocusMode::ControlledByRemote; };
-    hcb.on_local_edge_cross = [this](Edge edge, double norm_pos, bool dragging) {
-        return HandleLocalEdgeCross(edge, norm_pos, dragging);
+    hcb.on_local_edge_cross = [this](Edge edge, double norm_pos) {
+        return HandleLocalEdgeCross(edge, norm_pos);
     };
     hcb.on_remote_mouse_rel = [this](int32_t dx, int32_t dy) {
         uint64_t tid = engine_.GetTargetId();
@@ -922,9 +862,6 @@ void MainWindow::HookThreadMain(std::atomic<bool>* stop_flag, std::atomic<DWORD>
         mesh_.SendControl(tid, MsgType::KeyEvent, w.Data());
     };
     hcb.on_emergency_escape = [this]() { HandleEmergencyEscape(); };
-    hcb.on_hotkey_action = [this](int cmd) {
-        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_HOTKEY, static_cast<WPARAM>(cmd), 0);
-    };
     hcb.on_local_paste_key = [this]() -> bool {
         bool share_files = false;
         {
@@ -1119,15 +1056,6 @@ std::vector<MachineInfo> MainWindow::GetOnlineIncludingSelf() {
     return online;
 }
 
-ScreenRect MainWindow::GetPeerScreen(uint64_t peer_id) {
-    std::lock_guard<std::mutex> lk(peers_mutex_);
-    auto it = peer_screens_.find(peer_id);
-    if (it != peer_screens_.end() && it->second.valid()) {
-        return it->second;
-    }
-    return win::GetVirtualScreenRect();
-}
-
 void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType type, const uint8_t* body, size_t len) {
     ByteReader r(body, len);
     switch (type) {
@@ -1192,26 +1120,20 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
                     break;
                 }
 
-                bool auto_sens = true;
                 int sens_pct = 100;
-                bool avoid_c = true;
-                int dz = 48;
                 uint64_t self_id = 0;
                 {
                     std::lock_guard<std::mutex> clk(cfg_mutex_);
-                    auto_sens = cfg_.auto_mouse_sensitivity;
                     sens_pct = cfg_.mouse_sensitivity_pct;
-                    avoid_c = cfg_.avoid_corners;
-                    dz = cfg_.corner_deadzone_px;
                     self_id = cfg_.machine_id;
                 }
 
-                ApplyMouseSensitivity(dx, dy, GetPeerScreen(peer_id), local_sr, auto_sens, sens_pct);
+                ApplyMouseSensitivity(dx, dy, sens_pct);
 
                 // Evaluate edge exit using UNCLAMPED (dx, dy)
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
-                    EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy, avoid_c, dz);
+                    EdgeCrossing ec = CheckEdgeCrossing(local_sr, cur.x, cur.y, dx, dy);
                     if (ec.edge != Edge::None) {
                         // Suppress accidental immediate bounce-back across the entry edge right after crossing in
                         Edge ent = static_cast<Edge>(entry_edge_.load());
@@ -1271,6 +1193,17 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             uint16_t vk = 0, scan = 0;
             uint8_t is_up = 0, is_ext = 0;
             if (r.ReadU16(vk) && r.ReadU16(scan) && r.ReadU8(is_up) && r.ReadU8(is_ext)) {
+                if (engine_.TrackRemoteKeyAndCheckPaste(peer_id, vk, is_up != 0)) {
+                    bool share_files = false;
+                    {
+                        std::lock_guard<std::mutex> clk(cfg_mutex_);
+                        share_files = cfg_.share_files;
+                    }
+                    if (share_files && clipboard_.IsOfferStillOnClipboard()) {
+                        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PASTE_TRIGGER, 0, 0);
+                        break;
+                    }
+                }
                 win::InjectKeyEvent(vk, scan, is_up != 0, is_ext != 0);
             }
             break;
@@ -1403,7 +1336,17 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             break;
         }
         case MsgType::FileClipRequest: {
-            if (!cfg_.share_files) break;
+            bool share_files = false;
+            {
+                std::lock_guard<std::mutex> clk(cfg_mutex_);
+                share_files = cfg_.share_files;
+            }
+            if (!share_files) {
+                ByteWriter cw;
+                cw.WriteU64(0);
+                mesh_.SendControl(peer_id, MsgType::FileTransferCancel, cw.Data());
+                break;
+            }
             uint64_t oid = 0;
             if (!r.ReadU64(oid)) break;
             std::vector<std::string> paths;
@@ -1414,18 +1357,17 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
             if (!paths.empty()) {
                 Logger::Instance().Info("对方正在粘贴，按需开始发送 " + std::to_string(paths.size()) + " 个文件/目录...");
                 StartOutgoingFileTransfer(peer_id, FileTransferMode::ClipPaste, paths);
+            } else {
+                Logger::Instance().Warn("收到对方的文件拉取请求，但本地文件清单已过期或为空。");
+                ByteWriter cw;
+                cw.WriteU64(0);
+                mesh_.SendControl(peer_id, MsgType::FileTransferCancel, cw.Data());
             }
             break;
         }
         case MsgType::FileTransferStart: {
-            std::string dir = cfg_.receive_dir;
-            ByteReader hr(body, len);
-            uint64_t tid = 0;
-            uint8_t mode_u8 = 0;
-            if (hr.ReadU64(tid) && hr.ReadU8(mode_u8) && mode_u8 == 0) {
-                dir = win::GetClipCacheDirUtf8();
-                CleanupDirectoryContents(dir);
-            }
+            std::string dir = win::GetClipCacheDirUtf8();
+            CleanupDirectoryContents(dir);
             file_receiver_.HandleStart(peer_id, body, len, dir);
             break;
         }
@@ -1441,26 +1383,29 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
         case MsgType::FileTransferComplete:
             file_receiver_.HandleComplete(peer_id, body, len);
             break;
-        case MsgType::FileTransferCancel:
-            file_receiver_.HandleCancel(peer_id, body, len);
+        case MsgType::FileTransferCancel: {
+            ByteReader cr(body, len);
+            uint64_t tid = 0;
+            if (cr.ReadU64(tid) && tid == 0) {
+                if (hwnd_) PostMessageW(hwnd_, WM_BKVM_PULL_CANCELED, 0, 0);
+            } else {
+                file_receiver_.HandleCancel(peer_id, body, len);
+            }
             break;
+        }
         default:
             break;
     }
 }
 
-bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_dragging) {
+bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos) {
     auto online = GetOnlineIncludingSelf();
     if (online.size() <= 1) return false;
 
     uint64_t self_id = 0;
-    bool share_files = false;
-    bool edge_drag = false;
     {
         std::lock_guard<std::mutex> clk(cfg_mutex_);
         self_id = cfg_.machine_id;
-        share_files = cfg_.share_files;
-        edge_drag = cfg_.enable_edge_drag_drop;
     }
 
     std::optional<uint64_t> target;
@@ -1469,21 +1414,6 @@ bool MainWindow::HandleLocalEdgeCross(Edge edge, double norm_pos, bool is_left_d
         target = layout_.FindNeighbor(self_id, edge, online);
     }
     if (!target) return false;
-
-    if (is_left_dragging && share_files && edge_drag) {
-        int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        int64_t prev_ms = last_edge_drag_ms_.load();
-        if (now_ms - prev_ms >= 1500 && last_edge_drag_ms_.compare_exchange_strong(prev_ms, now_ms)) {
-            if (hwnd_) {
-                auto* tid = new uint64_t(*target);
-                if (!PostMessageW(hwnd_, WM_BKVM_EDGE_DRAG, 0, reinterpret_cast<LPARAM>(tid))) {
-                    delete tid;
-                }
-            }
-        }
-        return false;
-    }
 
     last_exit_edge_ = edge;
     last_exit_norm_ = norm_pos;
@@ -1521,44 +1451,6 @@ void MainWindow::HandleEmergencyEscape() {
     Logger::Instance().Info("已通过快捷键 Ctrl+Alt+Home 强制收回本机控制权。");
 }
 
-void MainWindow::FocusSlot(size_t slot_idx) {
-    if (using_service_.load()) {
-        ByteWriter w;
-        w.WriteU8(static_cast<uint8_t>(slot_idx));
-        ipc_.Send(win::IpcType::FocusSlot, w.Data().data(), w.Data().size());
-        return;
-    }
-    uint64_t target_id = 0;
-    {
-        std::lock_guard<std::mutex> lk(layout_mutex_);
-        auto slots = layout_.BuildSlots();
-        if (slot_idx >= slots.size()) return;
-        target_id = slots[slot_idx];
-    }
-    if (target_id == 0) return;
-    if (target_id == cfg_.machine_id) {
-        ScreenRect vs = win::GetVirtualScreenRect();
-        LeaveRemoteControlAndRestore(Point2D{vs.left + vs.width / 2, vs.top + vs.height / 2}, true);
-        return;
-    }
-    if (!mesh_.IsPeerConnected(target_id)) return;
-
-    uint64_t prev = engine_.GetTargetId();
-    if (prev != 0 && prev != target_id && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-        mesh_.SendControl(prev, MsgType::ReleaseAllKeys, nullptr, 0);
-        mesh_.SendControl(prev, MsgType::FocusLeave, nullptr, 0);
-    }
-    engine_.EnterControllingRemote(target_id);
-    auto fe = EncodeFocusMsg(Edge::Left, 0.5);
-    if (!mesh_.SendControl(target_id, MsgType::FocusEnter, fe.data(), fe.size())) {
-        engine_.ReturnToLocalIfControlling(target_id);
-        Logger::Instance().Warn("快捷键切换失败：目标设备控制通道不可用。");
-        return;
-    }
-    hook_.RequestBeginCapture();
-    RefreshDevicesUI();
-}
-
 void MainWindow::LockAllMachines() {
     if (using_service_.load()) {
         ipc_.Send(win::IpcType::LockAll, nullptr, 0);
@@ -1566,22 +1458,6 @@ void MainWindow::LockAllMachines() {
     }
     mesh_.BroadcastControl(MsgType::LockScreen, nullptr, 0);
     win::LockLocalWorkstation();
-}
-
-void MainWindow::HandleHotkey(int cmd) {
-    if (cmd >= 1 && cmd <= 4) {
-        FocusSlot(static_cast<size_t>(cmd - 1));
-    } else if (cmd == 100) {
-        LockAllMachines();
-    } else if (cmd == 101) {
-        cfg_.enable_sharing = !cfg_.enable_sharing;
-        SendMessageW(chk_enable_sharing_, BM_SETCHECK, cfg_.enable_sharing ? BST_CHECKED : BST_UNCHECKED, 0);
-        SaveAndSyncConfig();
-        if (!cfg_.enable_sharing && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
-            HandleEmergencyEscape();
-        }
-        Logger::Instance().Info(cfg_.enable_sharing ? "已通过快捷键恢复跨屏共享。" : "已通过快捷键暂停跨屏共享。");
-    }
 }
 
 void MainWindow::OnLocalClipboardText(const std::string& text_utf8) {
@@ -1667,21 +1543,25 @@ void MainWindow::NotifyServiceOfferActive(bool active) {
     ipc_.Send(win::IpcType::SetRemoteOfferActive, w.Data().data(), w.Data().size());
 }
 
-void MainWindow::SendFileClipRequest(uint64_t offer_id, uint64_t peer_id) {
+bool MainWindow::SendFileClipRequest(uint64_t offer_id, uint64_t peer_id) {
     if (using_service_.load()) {
         ByteWriter w;
         w.WriteU64(offer_id);
         w.WriteU64(peer_id);
-        ipc_.Send(win::IpcType::FileClipRequestPull, w.Data().data(), w.Data().size());
-    } else {
-        ByteWriter w;
-        w.WriteU64(offer_id);
-        mesh_.SendControl(peer_id, MsgType::FileClipRequest, w.Data());
+        return ipc_.Send(win::IpcType::FileClipRequestPull, w.Data().data(), w.Data().size());
     }
+    ByteWriter w;
+    w.WriteU64(offer_id);
+    return mesh_.SendControl(peer_id, MsgType::FileClipRequest, w.Data());
 }
 
 void MainWindow::TriggerOnDemandFilePull() {
-    if (!cfg_.share_files) return;
+    bool share_files = false;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        share_files = cfg_.share_files;
+    }
+    if (!share_files) return;
     if (!clipboard_.IsOfferStillOnClipboard()) {
         clipboard_.ClearPendingOffer();
         NotifyServiceOfferActive(false);
@@ -1689,42 +1569,57 @@ void MainWindow::TriggerOnDemandFilePull() {
     }
     uint64_t offer_id = 0, peer_id = 0, total_bytes = 0;
     if (!clipboard_.GetPendingOffer(offer_id, peer_id, total_bytes)) return;
-    if (pull_in_progress_.exchange(true)) return;
-
+    if (pull_in_progress_.exchange(true)) {
+        DWORD elapsed = GetTickCount() - pull_start_tick_.load();
+        if (elapsed < 15000) return;
+        Logger::Instance().Warn("上次拉取文件请求超时，正在重新发起请求...");
+    }
+    pull_start_tick_.store(GetTickCount());
     pull_target_hwnd_ = GetForegroundWindow();
     NotifyServiceOfferActive(false);
     Logger::Instance().Info("检测到粘贴操作，开始按需拉取远端文件（共 " + FormatSizeZh(total_bytes) + "）...");
-    SendFileClipRequest(offer_id, peer_id);
+    if (!SendFileClipRequest(offer_id, peer_id)) {
+        pull_in_progress_ = false;
+        pull_start_tick_.store(0);
+        pull_target_hwnd_ = nullptr;
+        NotifyServiceOfferActive(true);
+        Logger::Instance().Warn("发送文件拉取请求失败，请检查与源设备的网络连接。");
+    }
 }
 
 void MainWindow::SendCtrlVToForeground() {
+    WORD ctrl_scan = static_cast<WORD>(MapVirtualKeyW(VK_CONTROL, MAPVK_VK_TO_VSC));
+    WORD v_scan = static_cast<WORD>(MapVirtualKeyW('V', MAPVK_VK_TO_VSC));
     INPUT inputs[4]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
+    inputs[0].ki.wScan = ctrl_scan;
+    inputs[0].ki.dwExtraInfo = win::kBkvmExtraInfo;
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = 'V';
+    inputs[1].ki.wScan = v_scan;
+    inputs[1].ki.dwExtraInfo = win::kBkvmExtraInfo;
     inputs[2].type = INPUT_KEYBOARD;
     inputs[2].ki.wVk = 'V';
+    inputs[2].ki.wScan = v_scan;
     inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[2].ki.dwExtraInfo = win::kBkvmExtraInfo;
     inputs[3].type = INPUT_KEYBOARD;
     inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.wScan = ctrl_scan;
     inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, inputs, sizeof(INPUT));
+    inputs[3].ki.dwExtraInfo = win::kBkvmExtraInfo;
+    if (SendInput(4, inputs, sizeof(INPUT)) != 4) {
+        Logger::Instance().Warn("自动注入 Ctrl+V 失败，请手动再按一次 Ctrl+V 粘贴文件。");
+    }
 }
 
 void MainWindow::StartOutgoingFileTransfer(uint64_t peer_id, FileTransferMode mode, const std::vector<std::string>& paths_utf8) {
-    if (using_service_.load()) {
-        ByteWriter w;
-        w.WriteU64(peer_id);
-        w.WriteU32(static_cast<uint32_t>(paths_utf8.size()));
-        for (const auto& p : paths_utf8) w.WriteString(p);
-        ipc_.Send(win::IpcType::EdgeDragSend, w.Data().data(), w.Data().size());
-        return;
-    }
+    if (using_service_.load()) return;
     uint64_t tid = next_transfer_id_.fetch_add(1);
     std::lock_guard<std::mutex> lock(send_threads_mutex_);
     send_threads_.emplace_back([this, tid, peer_id, mode, paths_utf8]() {
-        file_sender_.SendFiles(
+        bool ok = file_sender_.SendFiles(
             tid, peer_id, mode, paths_utf8,
             [this, peer_id](MsgType type, const uint8_t* body, size_t len) {
                 return mesh_.SendData(peer_id, type, body, len);
@@ -1732,6 +1627,11 @@ void MainWindow::StartOutgoingFileTransfer(uint64_t peer_id, FileTransferMode mo
             [this](const FileTransferProgress& prog) {
                 OnTransferProgressAsync(prog);
             });
+        if (!ok && mode == FileTransferMode::ClipPaste) {
+            ByteWriter cw;
+            cw.WriteU64(0);
+            mesh_.SendControl(peer_id, MsgType::FileTransferCancel, cw.Data());
+        }
     });
 }
 
@@ -1748,15 +1648,6 @@ void MainWindow::OnTransferReceiveCompleteAsync(const FileTransferProgress& p) {
     auto* copy = new FileTransferProgress(p);
     if (!PostMessageW(hwnd_, WM_BKVM_RECV_DONE, 0, reinterpret_cast<LPARAM>(copy))) {
         delete copy;
-    }
-}
-
-void MainWindow::HandleEdgeDragEvent(uint64_t target_id) {
-    std::vector<std::string> files;
-    if (win::TryGetDraggedExplorerFiles(files) && !files.empty()) {
-        win::SendEscapeKey();
-        Logger::Instance().Info("检测到边缘拖拽，开始传输 " + std::to_string(files.size()) + " 个项目...");
-        StartOutgoingFileTransfer(target_id, FileTransferMode::DragDrop, files);
     }
 }
 
@@ -1933,36 +1824,14 @@ void MainWindow::CopyTextToClipboardSimple(const std::string& text_utf8) {
     clipboard_.SetTextUtf8(text_utf8);
 }
 
-void MainWindow::BrowseReceiveDir() {
-    BROWSEINFOW bi{};
-    bi.hwndOwner = hwnd_;
-    bi.lpszTitle = L"\u9009\u62E9\u8DE8\u5C4F\u6587\u4EF6\u63A5\u6536\u76EE\u5F55";
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (pidl) {
-        wchar_t path[MAX_PATH] = {};
-        if (SHGetPathFromIDListW(pidl, path)) {
-            cfg_.receive_dir = win::WideToUtf8(path);
-            SetWindowTextW(edit_recv_dir_, path);
-            SaveConfig(config_path_utf8_, cfg_);
-            PushConfigToService();
-        }
-        CoTaskMemFree(pidl);
-    }
-}
-
 void MainWindow::SaveAndSyncConfig() {
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         cfg_.enable_sharing = (SendMessageW(chk_enable_sharing_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        cfg_.avoid_corners = (SendMessageW(chk_avoid_corners_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.share_clipboard_text = (SendMessageW(chk_clip_text_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.share_clipboard_image = (SendMessageW(chk_clip_image_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.share_files = (SendMessageW(chk_clip_files_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        cfg_.enable_edge_drag_drop = (SendMessageW(chk_edge_drag_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        cfg_.enable_hotkeys = (SendMessageW(chk_hotkeys_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.show_focus_glow = (SendMessageW(chk_focus_glow_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        cfg_.auto_mouse_sensitivity = (SendMessageW(chk_auto_sens_, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cfg_.mouse_sensitivity_pct = static_cast<int>(SendMessageW(slider_sens_, TBM_GETPOS, 0, 0));
     }
     {
@@ -2065,14 +1934,10 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             break;
 
         case ID_CHK_ENABLE_SHARING:
-        case ID_CHK_AVOID_CORNERS:
         case ID_CHK_CLIP_TEXT:
         case ID_CHK_CLIP_IMAGE:
         case ID_CHK_CLIP_FILES:
-        case ID_CHK_EDGE_DRAG:
-        case ID_CHK_HOTKEYS:
         case ID_CHK_FOCUS_GLOW:
-        case ID_CHK_AUTO_SENS:
             SaveAndSyncConfig();
             break;
         case ID_CHK_AUTOSTART: {
@@ -2085,12 +1950,6 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             }
             break;
         }
-        case ID_BTN_BROWSE_RECV:
-            BrowseReceiveDir();
-            break;
-        case ID_BTN_OPEN_RECV:
-            win::OpenFolderInExplorer(cfg_.receive_dir);
-            break;
         case ID_BTN_SVC_INSTALL:
             if (win::RunServiceControlElevated(L"--install-service")) {
                 Logger::Instance().Info("已安装并启动开机锁屏后台服务。");
@@ -2254,7 +2113,13 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             SetForegroundWindow(hwnd_);
             break;
         case IDM_TRAY_TOGGLE:
-            HandleHotkey(101);
+            cfg_.enable_sharing = !cfg_.enable_sharing;
+            SendMessageW(chk_enable_sharing_, BM_SETCHECK, cfg_.enable_sharing ? BST_CHECKED : BST_UNCHECKED, 0);
+            SaveAndSyncConfig();
+            if (!cfg_.enable_sharing && engine_.GetFocusMode() == FocusMode::ControllingRemote) {
+                HandleEmergencyEscape();
+            }
+            Logger::Instance().Info(cfg_.enable_sharing ? "已恢复跨屏共享。" : "已暂停跨屏共享。");
             break;
         case IDM_TRAY_LOCK_ALL:
             LockAllMachines();
@@ -2264,9 +2129,6 @@ void MainWindow::OnCommand(int id, int code, HWND) {
             break;
         case IDM_TRAY_RECONNECT:
             ReconnectAllAsync();
-            break;
-        case IDM_TRAY_OPEN_RECV:
-            win::OpenFolderInExplorer(cfg_.receive_dir);
             break;
         case IDM_TRAY_RUN_ADMIN:
             if (win::RestartAsAdmin()) {
@@ -2394,6 +2256,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (p) {
                 if (p->mode == FileTransferMode::ClipPaste) {
                     bool was_pull = pull_in_progress_.exchange(false);
+                    pull_start_tick_.store(0);
                     HWND target_hw = pull_target_hwnd_;
                     pull_target_hwnd_ = nullptr;
 
@@ -2408,11 +2271,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             Logger::Instance().Info("远端文件已就绪，可按 Ctrl+V 粘贴。");
                         }
                     } else if (was_pull) {
+                        NotifyServiceOfferActive(true);
                         Logger::Instance().Warn("拉取远端文件失败或已取消。");
                     }
-                } else if (p->finished && !p->output_paths.empty()) {
-                    tray_.ShowBalloon(str::kAppName, "已接收 " + std::to_string(p->files_done) + " 个文件，点击进度窗可打开目录。");
-                    Logger::Instance().Info("已接收拖拽文件至：" + p->target_dir);
                 }
                 delete p;
             }
@@ -2438,6 +2299,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_BKVM_PASTE_TRIGGER:
             TriggerOnDemandFilePull();
             return 0;
+        case WM_BKVM_PULL_CANCELED:
+            pull_in_progress_ = false;
+            pull_start_tick_.store(0);
+            pull_target_hwnd_ = nullptr;
+            NotifyServiceOfferActive(true);
+            Logger::Instance().Warn("远端文件复制清单已失效或传输被取消，请重新在对方电脑按 Ctrl+C 复制文件。");
+            return 0;
         case WM_BKVM_FOCUS_GLOW:
             if (cfg_.show_focus_glow) {
                 POINT pt{};
@@ -2454,20 +2322,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         target_sr.height = mi.rcMonitor.bottom - mi.rcMonitor.top;
                     }
                 }
-                focus_overlay_.Flash(target_sr, 450);
+                focus_overlay_.Flash(target_sr, 1000);
             }
             return 0;
-        case WM_BKVM_HOTKEY:
-            HandleHotkey(static_cast<int>(wParam));
-            return 0;
-        case WM_BKVM_EDGE_DRAG: {
-            auto* tid = reinterpret_cast<uint64_t*>(lParam);
-            if (tid) {
-                HandleEdgeDragEvent(*tid);
-                delete tid;
-            }
-            return 0;
-        }
         case WM_BKVM_CURSOR_BEGIN:
             hook_.RequestBeginCapture();
             return 0;

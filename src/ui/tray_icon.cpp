@@ -171,7 +171,6 @@ void TrayIcon::ShowContextMenu(bool sharing_enabled, bool is_admin) {
     AppendMenuW(menu, MF_STRING, IDM_TRAY_LOCK_ALL, win::Utf8ToWide(str::kTrayLockAll).c_str());
     AppendMenuW(menu, MF_STRING, IDM_TRAY_PASTE_REMOTE, win::Utf8ToWide(str::kTrayPasteRemote).c_str());
     AppendMenuW(menu, MF_STRING, IDM_TRAY_RECONNECT, win::Utf8ToWide(str::kTrayReconnect).c_str());
-    AppendMenuW(menu, MF_STRING, IDM_TRAY_OPEN_RECV, win::Utf8ToWide(str::kTrayOpenRecv).c_str());
     AppendMenuW(menu, MF_STRING | (is_admin ? MF_GRAYED | MF_CHECKED : 0),
                 IDM_TRAY_RUN_ADMIN, win::Utf8ToWide(str::kTrayRunAdmin).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

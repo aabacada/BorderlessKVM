@@ -79,19 +79,13 @@ struct AppConfig {
     std::vector<uint64_t> layout_order;
     std::vector<std::string> manual_peers;
     bool enable_sharing = true;
-    bool avoid_corners = true;
-    int corner_deadzone_px = 48;
     bool share_clipboard_text = true;
     bool share_clipboard_image = true;
     bool share_files = true;
-    bool enable_edge_drag_drop = true;
-    std::string receive_dir;
     bool start_minimized = false;
     bool auto_start = false;
     uint64_t layout_version = 0;
-    bool enable_hotkeys = true;
     bool show_focus_glow = true;
-    bool auto_mouse_sensitivity = true;
     int mouse_sensitivity_pct = 100; // 50..200
 };
 

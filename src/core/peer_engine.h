@@ -55,6 +55,10 @@ public:
     bool HasPressedRemoteKeys() const;
     std::set<uint16_t> TakePressedRemoteKeys();
 
+    // Tracks remote-injected key state while ControlledByRemote and returns true
+    // if this keydown is a paste shortcut (Ctrl+V or Shift+Insert).
+    bool TrackRemoteKeyAndCheckPaste(uint64_t controller_id, uint16_t vk, bool is_up);
+
     ClipboardGuard& ClipGuard() { return clip_guard_; }
 
 private:
@@ -64,6 +68,9 @@ private:
     uint64_t controller_id_ = 0;
     uint64_t focus_epoch_ = 0;
     std::set<uint16_t> pressed_keys_;
+    bool remote_ctrl_ = false;
+    bool remote_alt_ = false;
+    bool remote_shift_ = false;
     ClipboardGuard clip_guard_;
 };
 
