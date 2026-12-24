@@ -63,6 +63,7 @@ public:
 
     // Initiates outbound Control connection if not already connected
     void ConnectToPeer(const std::string& host, uint16_t port, uint64_t expected_id = 0);
+    void DisconnectPeer(uint64_t peer_id);
     void DisconnectAll();
 
     std::vector<MachineInfo> GetOnlinePeers() const;

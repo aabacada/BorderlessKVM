@@ -265,6 +265,8 @@ private:
     };
     void SendGroupInviteAction();
     void HandleIncomingGroupInvite(const PendingInvite& inv);
+    void KickPeerFromGroup(uint64_t peer_id, const std::string& name);
+    void HandleKickedFromGroup(const std::string& new_key);
     std::mutex invite_mutex_;
     std::vector<uint64_t> seen_invite_ids_;
     std::atomic<bool> invite_dialog_open_{false};

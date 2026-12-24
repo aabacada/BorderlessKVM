@@ -30,6 +30,8 @@ public:
     const std::vector<uint64_t>& Order() const { return order_; }
 
     void EnsureMachine(uint64_t id);
+    bool EnsureOnlineMachine(uint64_t id, const std::vector<MachineInfo>& online_machines);
+    bool RemoveMachine(uint64_t id);
     void ReorderSlot(size_t from_idx, size_t to_idx);
 
     uint64_t Version() const { return version_; }

@@ -364,6 +364,9 @@ void MainWindow::CreateControls() {
         Logger::Instance().Info("已更新屏幕排列顺序并同步给其他在线设备。");
         RefreshDevicesUI();
     });
+    layout_canvas_.SetRemovePeerCallback([this](uint64_t peer_id, const std::string& name, bool) {
+        KickPeerFromGroup(peer_id, name);
+    });
     tab0_ctrls_.push_back(layout_canvas_.Handle());
 
     lbl_layout_hint_ = make_ctrl(L"STATIC", str::kLayoutPhysicalHint, SS_LEFT,
@@ -627,6 +630,19 @@ void MainWindow::HandleIpcMessage(win::IpcType type, const uint8_t* data, size_t
             }
             break;
         }
+        case win::IpcType::KickedFromGroup: {
+            ByteReader r(data, len);
+            std::string new_key;
+            if (!r.ReadString(new_key, 128) || new_key.empty()) {
+                new_key = crypto::GenerateSecurityKey(16);
+            }
+            auto* copy = new std::string(new_key);
+            if (!hwnd_ || shutting_down_.load() ||
+                !PostMessageW(hwnd_, WM_BKVM_KICKED_FROM_GROUP, 0, reinterpret_cast<LPARAM>(copy))) {
+                delete copy;
+            }
+            break;
+        }
         default:
             break;
     }
@@ -667,11 +683,13 @@ void MainWindow::ApplyServiceSnapshot(const std::vector<uint8_t>& data) {
         peers.push_back(mi);
     }
 
+    uint64_t effective_mid = mid;
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         if (mid != 0 && cfg_.machine_id != mid) {
             cfg_.machine_id = mid;
         }
+        effective_mid = cfg_.machine_id;
     }
     {
         std::lock_guard<std::mutex> lk(svc_state_mutex_);
@@ -683,14 +701,29 @@ void MainWindow::ApplyServiceSnapshot(const std::vector<uint8_t>& data) {
         svc_auth_mismatch_ = (mismatch != 0);
         svc_secure_desktop_ = (secure != 0);
     }
+    LayoutMode snap_mode = (mode_u8 == 1) ? LayoutMode::Grid2x2 : LayoutMode::Row1x4;
+    bool mode_updated = false;
     {
         std::lock_guard<std::mutex> lk(layout_mutex_);
-        if (lver > layout_.Version() || layout_.Order().empty()) {
-            layout_.SetMode(mode_u8 == 1 ? LayoutMode::Grid2x2 : LayoutMode::Row1x4);
+        if (lver >= layout_.Version() || layout_.Order().empty()) {
+            layout_.SetMode(snap_mode);
             layout_.SetOrder(order);
             layout_.SetVersion(lver);
+            if (effective_mid != 0) layout_.EnsureMachine(effective_mid);
+            std::lock_guard<std::mutex> clk(cfg_mutex_);
+            if (cfg_.layout_mode != layout_.Mode()) {
+                cfg_.layout_mode = layout_.Mode();
+                mode_updated = true;
+            }
+            cfg_.layout_order = layout_.Order();
+            cfg_.layout_version = layout_.Version();
+        } else if (effective_mid != 0) {
+            layout_.EnsureMachine(effective_mid);
         }
-        if (mid != 0) layout_.EnsureMachine(mid);
+    }
+    if (mode_updated) {
+        SendMessageW(radio_row_, BM_SETCHECK, snap_mode == LayoutMode::Row1x4 ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(radio_grid_, BM_SETCHECK, snap_mode == LayoutMode::Grid2x2 ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     RefreshDevicesUI();
 }
@@ -770,13 +803,34 @@ void MainWindow::NetCtrlThreadLoop() {
 
         if (cmd.kind == NetCmdKind::ApplyKey) {
             crypto::Key32 new_k = crypto::DeriveMasterKey(cmd.key);
+            bool key_changed = false;
+            uint64_t self_id = 0;
             {
                 std::lock_guard<std::mutex> lk(cfg_mutex_);
+                key_changed = (cfg_.security_key != cmd.key);
                 cfg_.security_key = cmd.key;
                 master_key_ = new_k;
+                self_id = cfg_.machine_id;
+            }
+            if (key_changed) {
+                {
+                    std::lock_guard<std::mutex> plk(peers_mutex_);
+                    peer_screens_.clear();
+                }
+                {
+                    std::lock_guard<std::mutex> llk(layout_mutex_);
+                    layout_.SetOrder({self_id});
+                    layout_.SetVersion(0);
+                    std::lock_guard<std::mutex> clk(cfg_mutex_);
+                    cfg_.layout_order = layout_.Order();
+                    cfg_.layout_version = 0;
+                }
             }
             SaveConfig(config_path_utf8_, cfg_);
             StopNetworkServices();
+            if (key_changed) {
+                discovery_.ClearPeers();
+            }
             if (!shutting_down_.load()) {
                 StartNetworkServices();
                 if (!cmd.invite_ip.empty() && cmd.invite_port > 0 && cmd.invite_peer_id != 0) {
@@ -784,7 +838,7 @@ void MainWindow::NetCtrlThreadLoop() {
                 }
                 Logger::Instance().Info("已异步应用新安全码并重启网络服务。");
             }
-            if (hwnd_ && !shutting_down_.load()) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
+            if (hwnd_ && !shutting_down_.load()) PostMessageW(hwnd_, WM_BKVM_LAYOUT_CHANGED, 0, 0);
         } else if (cmd.kind == NetCmdKind::SavePorts) {
             {
                 std::lock_guard<std::mutex> lk(cfg_mutex_);
@@ -841,7 +895,7 @@ void MainWindow::StartHookThread() {
         if (!hook_raw_ok_) {
             Logger::Instance().Warn("Raw Input 注册失败，已启用边缘推挤兜底检测。");
         }
-        Logger::Instance().Info("无界键鼠 v1.2.6（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
+        Logger::Instance().Info("无界键鼠 v1.2.7（独立模式·独立钩子线程）已启动，正在等待局域网设备连接...");
     }
 }
 
@@ -961,22 +1015,31 @@ void MainWindow::StartNetworkServices() {
             std::lock_guard<std::mutex> lk(peers_mutex_);
             peer_screens_[peer.id] = peer.virtual_screen;
         }
+        auto online_list = GetOnlineIncludingSelf();
         std::vector<uint64_t> known;
-        known.push_back(cfg_.machine_id);
-        for (const auto& op : mesh_.GetOnlinePeers()) known.push_back(op.id);
+        known.reserve(online_list.size());
+        for (const auto& op : online_list) {
+            known.push_back(op.id);
+        }
+        bool added = false;
         {
             std::lock_guard<std::mutex> lk(layout_mutex_);
             if (layout_.Version() == 0) {
                 layout_.EnsureDeterministicDefaultOrder(known);
             } else {
-                layout_.EnsureMachine(peer.id);
+                added = layout_.EnsureOnlineMachine(peer.id, online_list);
+                if (added) {
+                    layout_.BumpVersion();
+                }
             }
+            std::lock_guard<std::mutex> clk(cfg_mutex_);
             cfg_.layout_order = layout_.Order();
+            cfg_.layout_version = layout_.Version();
         }
         SaveConfig(config_path_utf8_, cfg_);
-        BroadcastLayoutSync(peer.id);
+        BroadcastLayoutSync(added ? 0 : peer.id);
         Logger::Instance().Info("已连接设备：" + peer.name + " (" + peer.ip + ")");
-        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_REFRESH_UI, 0, 0);
+        if (hwnd_) PostMessageW(hwnd_, WM_BKVM_LAYOUT_CHANGED, 0, 0);
     };
     mcb.on_peer_disconnected = [this](uint64_t peer_id) {
         Logger::Instance().Warn("设备已断开连接。");
@@ -1080,7 +1143,29 @@ void MainWindow::ApplySecurityKeyAsync(const std::string& new_key) {
         return;
     }
     if (using_service_.load()) {
-        cfg_.security_key = new_key;
+        bool key_changed = false;
+        uint64_t self_id = 0;
+        {
+            std::lock_guard<std::mutex> lk(cfg_mutex_);
+            key_changed = (cfg_.security_key != new_key);
+            cfg_.security_key = new_key;
+            self_id = cfg_.machine_id;
+        }
+        if (key_changed) {
+            {
+                std::lock_guard<std::mutex> slk(svc_state_mutex_);
+                svc_peers_.clear();
+            }
+            {
+                std::lock_guard<std::mutex> llk(layout_mutex_);
+                layout_.SetOrder({self_id});
+                layout_.SetVersion(0);
+                std::lock_guard<std::mutex> clk(cfg_mutex_);
+                cfg_.layout_order = layout_.Order();
+                cfg_.layout_version = 0;
+            }
+            RefreshDevicesUI();
+        }
         SaveConfig(config_path_utf8_, cfg_);
         PushConfigToService();
         Logger::Instance().Info("已向后台服务发送新安全码。");
@@ -1168,10 +1253,25 @@ void MainWindow::HandleIncomingGroupInvite(const PendingInvite& inv) {
     if (ans == IDYES) {
         SetWindowTextW(edit_sec_key_, win::Utf8ToWide(inv.security_key).c_str());
         if (using_service_.load()) {
+            uint64_t self_id = 0;
             {
                 std::lock_guard<std::mutex> lk(cfg_mutex_);
                 cfg_.security_key = inv.security_key;
+                self_id = cfg_.machine_id;
             }
+            {
+                std::lock_guard<std::mutex> slk(svc_state_mutex_);
+                svc_peers_.clear();
+            }
+            {
+                std::lock_guard<std::mutex> llk(layout_mutex_);
+                layout_.SetOrder({self_id});
+                layout_.SetVersion(0);
+                std::lock_guard<std::mutex> clk(cfg_mutex_);
+                cfg_.layout_order = layout_.Order();
+                cfg_.layout_version = 0;
+            }
+            RefreshDevicesUI();
             SaveConfig(config_path_utf8_, cfg_);
             PushConfigToService();
             ipc_.Send(win::IpcType::ReconnectAll, nullptr, 0);
@@ -1188,6 +1288,146 @@ void MainWindow::HandleIncomingGroupInvite(const PendingInvite& inv) {
     } else {
         Logger::Instance().Info("已拒绝来自 " + sender_label + " (" + inv.from_ip + ") 的同组邀请。");
     }
+}
+
+void MainWindow::KickPeerFromGroup(uint64_t peer_id, const std::string& name) {
+    uint64_t self_id = 0;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        self_id = cfg_.machine_id;
+    }
+    if (peer_id == 0 || peer_id == self_id) return;
+
+    std::string label = name.empty() ? ("设备 " + std::to_string(peer_id % 10000)) : name;
+    if (using_service_.load()) {
+        {
+            std::lock_guard<std::mutex> lk(layout_mutex_);
+            layout_.RemoveMachine(peer_id);
+        }
+        {
+            std::lock_guard<std::mutex> slk(svc_state_mutex_);
+            svc_peers_.erase(
+                std::remove_if(svc_peers_.begin(), svc_peers_.end(),
+                               [peer_id](const MachineInfo& m) { return m.id == peer_id; }),
+                svc_peers_.end());
+        }
+        ByteWriter w;
+        w.WriteU64(peer_id);
+        ipc_.Send(win::IpcType::KickPeerFromGroup, w.Data().data(), w.Data().size());
+        RefreshDevicesUI();
+        Logger::Instance().Info("已请求将设备 " + label + " 移出当前共享组。");
+        return;
+    }
+
+    if (engine_.GetFocusMode() == FocusMode::ControllingRemote && engine_.GetTargetId() == peer_id) {
+        mesh_.SendControl(peer_id, MsgType::ReleaseAllKeys, nullptr, 0);
+        mesh_.SendControl(peer_id, MsgType::FocusLeave, nullptr, 0);
+        engine_.ReturnToLocal();
+        win::ReleaseAllModifierKeys();
+        ScreenRect cur_vs = win::GetVirtualScreenRect();
+        Point2D center{cur_vs.left + cur_vs.width / 2, cur_vs.top + cur_vs.height / 2};
+        hook_.RequestEndCapture(center);
+    } else if (engine_.GetFocusMode() == FocusMode::ControlledByRemote && engine_.GetControllerId() == peer_id) {
+        if (engine_.ReturnToLocalIfControlledBy(peer_id)) {
+            for (uint16_t vk : engine_.TakePressedRemoteKeys()) {
+                win::InjectKeyEvent(vk, 0, true, false);
+            }
+            win::ReleaseAllModifierKeys();
+        }
+    }
+
+    bool sent_kick = mesh_.SendControl(peer_id, MsgType::GroupKick, nullptr, 0);
+    {
+        std::lock_guard<std::mutex> lk(layout_mutex_);
+        if (layout_.RemoveMachine(peer_id)) {
+            layout_.BumpVersion();
+        }
+        std::lock_guard<std::mutex> clk(cfg_mutex_);
+        cfg_.layout_order = layout_.Order();
+        cfg_.layout_version = layout_.Version();
+    }
+    SaveConfig(config_path_utf8_, cfg_);
+
+    for (const auto& op : mesh_.GetOnlinePeers()) {
+        if (op.id != peer_id) {
+            BroadcastLayoutSync(op.id);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> plk(peers_mutex_);
+        peer_screens_.erase(peer_id);
+    }
+    discovery_.RemovePeer(peer_id);
+    RefreshDevicesUI();
+    Logger::Instance().Info("已将设备 " + label + " 移出当前共享组并刷新设备卡片。");
+
+    if (sent_kick) {
+        std::thread([this, peer_id]() {
+            Sleep(120);
+            if (!shutting_down_.load()) {
+                mesh_.DisconnectPeer(peer_id);
+                if (hwnd_) PostMessageW(hwnd_, WM_BKVM_LAYOUT_CHANGED, 0, 0);
+            }
+        }).detach();
+    }
+}
+
+void MainWindow::HandleKickedFromGroup(const std::string& new_key) {
+    if (new_key.empty()) return;
+    if (edit_sec_key_) {
+        SetWindowTextW(edit_sec_key_, win::Utf8ToWide(new_key).c_str());
+    }
+    if (!using_service_.load()) {
+        if (engine_.GetFocusMode() == FocusMode::ControllingRemote) {
+            engine_.ReturnToLocal();
+            win::ReleaseAllModifierKeys();
+            ScreenRect cur_vs = win::GetVirtualScreenRect();
+            Point2D center{cur_vs.left + cur_vs.width / 2, cur_vs.top + cur_vs.height / 2};
+            hook_.RequestEndCapture(center);
+        } else if (engine_.GetFocusMode() == FocusMode::ControlledByRemote) {
+            engine_.ReturnToLocal();
+            for (uint16_t vk : engine_.TakePressedRemoteKeys()) {
+                win::InjectKeyEvent(vk, 0, true, false);
+            }
+            win::ReleaseAllModifierKeys();
+        }
+    }
+    uint64_t self_id = 0;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mutex_);
+        self_id = cfg_.machine_id;
+        if (!using_service_.load()) {
+            // Keep cfg_.security_key unchanged until NetCmd::ApplyKey sees key_changed == true
+        } else {
+            cfg_.security_key = new_key;
+        }
+        cfg_.layout_order = {self_id};
+        cfg_.layout_version = 0;
+    }
+    {
+        std::lock_guard<std::mutex> llk(layout_mutex_);
+        layout_.SetOrder({self_id});
+        layout_.SetVersion(0);
+    }
+    {
+        std::lock_guard<std::mutex> plk(peers_mutex_);
+        peer_screens_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> slk(svc_state_mutex_);
+        svc_peers_.clear();
+    }
+    if (using_service_.load()) {
+        SaveConfig(config_path_utf8_, cfg_);
+    } else {
+        NetCmd cmd;
+        cmd.kind = NetCmdKind::ApplyKey;
+        cmd.key = new_key;
+        EnqueueNetCmd(cmd);
+    }
+    RefreshDevicesUI();
+    Logger::Instance().Warn("本机已被移出原共享组，已自动更换随机安全码并移除原组设备卡片。");
+    tray_.ShowBalloon(str::kAppName, "已被移出原共享组，已自动更换安全码并移除原组设备。");
 }
 
 void MainWindow::BroadcastLayoutSync(uint64_t target_peer_id) {
@@ -1276,6 +1516,28 @@ void MainWindow::HandleNetworkMessage(uint64_t peer_id, ChannelType, MsgType typ
         }
         case MsgType::LockScreen: {
             win::LockLocalWorkstation();
+            break;
+        }
+        case MsgType::GroupKick: {
+            if (engine_.GetFocusMode() == FocusMode::ControllingRemote && engine_.GetTargetId() == peer_id) {
+                engine_.ReturnToLocal();
+                win::ReleaseAllModifierKeys();
+                ScreenRect cur_vs = win::GetVirtualScreenRect();
+                Point2D center{cur_vs.left + cur_vs.width / 2, cur_vs.top + cur_vs.height / 2};
+                hook_.RequestEndCapture(center);
+            } else if (engine_.GetFocusMode() == FocusMode::ControlledByRemote && engine_.GetControllerId() == peer_id) {
+                if (engine_.ReturnToLocalIfControlledBy(peer_id)) {
+                    for (uint16_t vk : engine_.TakePressedRemoteKeys()) {
+                        win::InjectKeyEvent(vk, 0, true, false);
+                    }
+                    win::ReleaseAllModifierKeys();
+                }
+            }
+            auto* nk = new std::string(crypto::GenerateSecurityKey(16));
+            if (!hwnd_ || shutting_down_.load() ||
+                !PostMessageW(hwnd_, WM_BKVM_KICKED_FROM_GROUP, 0, reinterpret_cast<LPARAM>(nk))) {
+                delete nk;
+            }
             break;
         }
         case MsgType::MouseMoveRel: {
@@ -1942,8 +2204,10 @@ void MainWindow::RefreshDevicesUI() {
     // Build layout slots
     std::vector<MachineInfo> slots;
     std::vector<uint64_t> ids;
+    LayoutMode lmode = LayoutMode::Row1x4;
     {
         std::lock_guard<std::mutex> lk(layout_mutex_);
+        lmode = layout_.Mode();
         ids = layout_.BuildSlots(kMaxMachines);
     }
     for (uint64_t id : ids) {
@@ -1967,7 +2231,7 @@ void MainWindow::RefreshDevicesUI() {
     }
 
     uint64_t active_id = (fmode == FocusMode::ControllingRemote) ? target_id : cfg_.machine_id;
-    layout_canvas_.SetData(cfg_.layout_mode, cfg_.machine_id, slots, active_id);
+    layout_canvas_.SetData(lmode, cfg_.machine_id, slots, active_id);
 
     // Discovered / connected listbox
     SendMessageW(list_devices_, LB_RESETCONTENT, 0, 0);
@@ -2689,6 +2953,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (inv) {
                 HandleIncomingGroupInvite(*inv);
                 delete inv;
+            }
+            return 0;
+        }
+        case WM_BKVM_KICKED_FROM_GROUP: {
+            auto* nk = reinterpret_cast<std::string*>(lParam);
+            if (nk) {
+                HandleKickedFromGroup(*nk);
+                delete nk;
             }
             return 0;
         }

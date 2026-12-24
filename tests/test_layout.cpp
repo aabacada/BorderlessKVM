@@ -121,5 +121,37 @@ bool TestLayout() {
     CHECK_EQ(static_cast<int>(pe.GetFocusMode()), static_cast<int>(FocusMode::Local));
     CHECK_EQ(pe.GetFocusEpoch(), 3u);
 
+    // 11. RemoveMachine and EnsureOnlineMachine (evicting offline slot when full at kMaxMachines)
+    LayoutManager lm3;
+    lm3.SetOrder({100, 200, 300, 400});
+    lm3.SetVersion(5);
+
+    // Adding an already-present machine is a no-op
+    std::vector<MachineInfo> online_subset;
+    MachineInfo m100; m100.id = 100; m100.online = true; m100.auth_ok = true;
+    MachineInfo m300; m300.id = 300; m300.online = true; m300.auth_ok = true;
+    MachineInfo m500; m500.id = 500; m500.online = true; m500.auth_ok = true;
+    online_subset.push_back(m100);
+    online_subset.push_back(m300);
+    online_subset.push_back(m500);
+    CHECK(!lm3.EnsureOnlineMachine(300, online_subset));
+    CHECK_EQ(lm3.Order().size(), 4u);
+
+    // Machine 200 and 400 are offline; reverse scan evicts last offline slot 400 and appends 500
+    CHECK(lm3.EnsureOnlineMachine(500, online_subset));
+    CHECK_EQ(lm3.Order().size(), 4u);
+    CHECK_EQ(lm3.Order()[0], 100u);
+    CHECK_EQ(lm3.Order()[1], 200u);
+    CHECK_EQ(lm3.Order()[2], 300u);
+    CHECK_EQ(lm3.Order()[3], 500u);
+
+    // RemoveMachine removes present id and returns false when id not present
+    CHECK(lm3.RemoveMachine(200));
+    CHECK(!lm3.RemoveMachine(200));
+    CHECK_EQ(lm3.Order().size(), 3u);
+    CHECK_EQ(lm3.Order()[0], 100u);
+    CHECK_EQ(lm3.Order()[1], 300u);
+    CHECK_EQ(lm3.Order()[2], 500u);
+
     return true;
 }

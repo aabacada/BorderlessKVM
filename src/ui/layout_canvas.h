@@ -3,6 +3,7 @@
 #include "core/types.h"
 
 #include <functional>
+#include <string>
 #include <vector>
 #include <windows.h>
 
@@ -12,6 +13,7 @@ namespace ui {
 class LayoutCanvas {
 public:
     using ReorderFn = std::function<void(size_t from_idx, size_t to_idx)>;
+    using ContextActionFn = std::function<void(uint64_t machine_id, const std::string& name, bool online)>;
 
     bool Create(HWND parent, HINSTANCE hinst, int x, int y, int w, int h, HFONT font);
     HWND Handle() const { return hwnd_; }
@@ -19,6 +21,7 @@ public:
     void SetBounds(int x, int y, int w, int h);
     void SetData(LayoutMode mode, uint64_t local_id, const std::vector<MachineInfo>& slots, uint64_t active_id);
     void SetReorderCallback(ReorderFn fn) { on_reorder_ = std::move(fn); }
+    void SetRemovePeerCallback(ContextActionFn fn) { on_remove_peer_ = std::move(fn); }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -37,6 +40,7 @@ private:
     int hover_idx_ = -1;
     POINT drag_pos_{};
     ReorderFn on_reorder_;
+    ContextActionFn on_remove_peer_;
 };
 
 } // namespace ui

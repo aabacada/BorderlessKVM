@@ -124,6 +124,16 @@ void DiscoveryService::StopGroupInviteBroadcast() {
     trigger_invite_ = false;
 }
 
+void DiscoveryService::RemovePeer(uint64_t machine_id) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    peers_.erase(machine_id);
+}
+
+void DiscoveryService::ClearPeers() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    peers_.clear();
+}
+
 std::vector<DiscoveredPeer> DiscoveryService::GetDiscoveredPeers() const {
     std::lock_guard<std::mutex> lock(state_mutex_);
     std::vector<DiscoveredPeer> out;

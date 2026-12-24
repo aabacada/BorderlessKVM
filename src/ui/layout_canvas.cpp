@@ -296,6 +296,34 @@ LRESULT CALLBACK LayoutCanvas::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
             return 0;
         }
+        case WM_RBUTTONUP: {
+            if (self->dragging_idx_ >= 0) return 0;
+            int mx = GET_X_LPARAM(lParam);
+            int my = GET_Y_LPARAM(lParam);
+            int idx = self->HitTestSlot(mx, my);
+            if (idx >= 0 && static_cast<size_t>(idx) < self->slots_.size()) {
+                const MachineInfo m = self->slots_[idx];
+                if (m.id != 0 && m.id != self->local_id_) {
+                    HMENU menu = CreatePopupMenu();
+                    if (menu) {
+                        std::string label = m.online
+                            ? ("\u8BA9 \"" + m.name + "\" \u9000\u51FA\u5F53\u524D\u7EC4") // 让 "<name>" 退出当前组
+                            : ("\u79FB\u9664\u4E0D\u5728\u7EC4\u7684\u79BB\u7EBF\u5361\u7247 \"" + m.name + "\""); // 移除不在组的离线卡片
+                        AppendMenuW(menu, MF_STRING, 1, win::Utf8ToWide(label).c_str());
+                        POINT pt{mx, my};
+                        ClientToScreen(hwnd, &pt);
+                        BOOL cmd = TrackPopupMenuEx(
+                            menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+                            pt.x, pt.y, hwnd, nullptr);
+                        DestroyMenu(menu);
+                        if (cmd == 1 && self->on_remove_peer_) {
+                            self->on_remove_peer_(m.id, m.name, m.online);
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
         default:
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }

@@ -15,6 +15,7 @@ enum class MsgType : uint8_t {
     HeartbeatAck = 2,
     MachineMetaUpdate = 3,
     LayoutSync = 4,
+    GroupKick = 5,
 
     MouseMoveRel = 10,
     MouseMoveAbs = 11,

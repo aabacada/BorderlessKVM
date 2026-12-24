@@ -125,6 +125,33 @@ void LayoutManager::EnsureMachine(uint64_t id) {
     }
 }
 
+bool LayoutManager::EnsureOnlineMachine(uint64_t id, const std::vector<MachineInfo>& online_machines) {
+    if (id == 0) return false;
+    if (std::find(order_.begin(), order_.end(), id) != order_.end()) return false;
+    if (order_.size() >= kMaxMachines) {
+        for (size_t i = order_.size(); i > 0; --i) {
+            uint64_t cid = order_[i - 1];
+            if (!IsOnline(cid, online_machines)) {
+                order_.erase(order_.begin() + static_cast<ptrdiff_t>(i - 1));
+                break;
+            }
+        }
+    }
+    if (order_.size() < kMaxMachines) {
+        order_.push_back(id);
+        return true;
+    }
+    return false;
+}
+
+bool LayoutManager::RemoveMachine(uint64_t id) {
+    if (id == 0) return false;
+    auto it = std::find(order_.begin(), order_.end(), id);
+    if (it == order_.end()) return false;
+    order_.erase(it);
+    return true;
+}
+
 void LayoutManager::ReorderSlot(size_t from_idx, size_t to_idx) {
     if (from_idx >= order_.size() || to_idx >= order_.size() || from_idx == to_idx) return;
     std::swap(order_[from_idx], order_[to_idx]);

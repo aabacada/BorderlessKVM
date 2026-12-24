@@ -168,6 +168,27 @@ void MeshNetwork::UpdateManualPeers(const std::vector<std::string>& manual_peers
     manual_peers_ = manual_peers;
 }
 
+void MeshNetwork::DisconnectPeer(uint64_t peer_id) {
+    if (peer_id == 0) return;
+    std::vector<std::shared_ptr<Connection>> conns;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        auto cit = control_conns_.find(peer_id);
+        if (cit != control_conns_.end()) {
+            conns.push_back(cit->second);
+            retired_conns_.push_back(cit->second);
+            control_conns_.erase(cit);
+        }
+        auto dit = data_conns_.find(peer_id);
+        if (dit != data_conns_.end()) {
+            conns.push_back(dit->second);
+            retired_conns_.push_back(dit->second);
+            data_conns_.erase(dit);
+        }
+    }
+    for (auto& c : conns) c->Shutdown();
+}
+
 void MeshNetwork::DisconnectAll() {
     std::vector<std::shared_ptr<Connection>> all;
     {

@@ -56,6 +56,8 @@ public:
         uint32_t duration_ms = 25000,
         const std::vector<std::string>& extra_targets = {});
     void StopGroupInviteBroadcast();
+    void RemovePeer(uint64_t machine_id);
+    void ClearPeers();
 
     std::vector<DiscoveredPeer> GetDiscoveredPeers() const;
 
